@@ -44,10 +44,76 @@ struct Token {
     bool               had_unexpanded  = false;   // unquoted $VAR / $(...) / `...`
 };
 
+// A heredoc body is stdin data, not shell syntax. `quoted` records a quoted
+// delimiter (`<<'EOF'`, `<<"EOF"`), whose body is literal and never expanded.
+struct HeredocBody {
+    std::string delimiter;
+    bool        strip_tabs = false;
+    bool        quoted     = false;
+};
+
+struct SkippedHeredoc {
+    std::size_t begin  = 0;
+    std::size_t end    = 0;
+    bool        quoted = false;
+};
+
 struct Scan {
     std::vector<Token> tokens;
     bool               truncated = false;
+    std::vector<SkippedHeredoc> heredocs;
 };
+
+// Skip the body of a heredoc whose delimiter is literal. The terminator is a
+// line equal to the delimiter (leading tabs stripped for `<<-`), exactly as the
+// shell matches it. An unterminated body runs to EOF and is recorded the same
+// way: neither case contains shell syntax.
+std::size_t skip_heredoc_body(std::string_view text, std::size_t pos,
+                              const HeredocBody& heredoc, Scan& out) {
+    const std::size_t begin = pos;
+    const std::size_t n     = text.size();
+    std::size_t       i     = pos;
+    while (i < n) {
+        const std::size_t newline = text.find('\n', i);
+        const std::size_t end     = newline == std::string_view::npos ? n : newline;
+        std::string_view  line    = text.substr(i, end - i);
+        if (heredoc.strip_tabs) {
+            while (!line.empty() && line.front() == '\t') {
+                line.remove_prefix(1);
+            }
+        }
+        const bool terminator = line == heredoc.delimiter;
+        i = newline == std::string_view::npos ? n : newline + 1;
+        if (terminator) {
+            break;
+        }
+    }
+    out.heredocs.push_back(SkippedHeredoc{begin, i, heredoc.quoted});
+    return i;
+}
+
+// Heredoc bodies are replaced by spaces (newlines kept) so downstream text
+// scans cannot mistake their content for shell syntax. `quoted_only` keeps
+// unquoted bodies visible: their command substitutions DO run.
+std::string blank_heredoc_ranges(std::string_view text, const Scan& scan,
+                                 bool quoted_only) {
+    if (scan.heredocs.empty()) {
+        return std::string{text};
+    }
+    std::string out{text};
+    for (const SkippedHeredoc& heredoc : scan.heredocs) {
+        if (quoted_only && !heredoc.quoted) {
+            continue;
+        }
+        const std::size_t end = std::min(heredoc.end, out.size());
+        for (std::size_t k = heredoc.begin; k < end; ++k) {
+            if (out[k] != '\n') {
+                out[k] = ' ';
+            }
+        }
+    }
+    return out;
+}
 
 bool is_space(char c) {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
@@ -201,6 +267,10 @@ Scan scan(std::string_view text) {
     const std::size_t n = text.size();
     std::size_t       i = 0;
 
+    std::vector<HeredocBody> pending_heredocs;
+    bool                     expect_heredoc      = false;
+    bool                     expect_heredoc_tabs = false;
+
     auto push = [&out](Token token) {
         out.tokens.push_back(std::move(token));
         if (out.tokens.size() >= kMaxTokens) {
@@ -212,7 +282,20 @@ Scan scan(std::string_view text) {
 
     while (i < n) {
         const char c = text[i];
-        if (is_space(c) || c == '\n') {
+        if (c == '\n') {
+            ++i;
+            // The line containing `<<DELIM` just ended: its bodies start here,
+            // in the order the operators appeared.
+            while (!pending_heredocs.empty()) {
+                const HeredocBody heredoc = std::move(pending_heredocs.front());
+                pending_heredocs.erase(pending_heredocs.begin());
+                i = skip_heredoc_body(text, i, heredoc, out);
+            }
+            expect_heredoc      = false;
+            expect_heredoc_tabs = false;
+            continue;
+        }
+        if (is_space(c)) {
             ++i;
             continue;
         }
@@ -223,6 +306,8 @@ Scan scan(std::string_view text) {
             continue;
         }
         if (is_op_char(c)) {
+            expect_heredoc      = false;
+            expect_heredoc_tabs = false;
             Token token;
             token.kind = TokKind::Separator;
             std::string op;
@@ -255,7 +340,14 @@ Scan scan(std::string_view text) {
                 }
             } else {
                 token.kind = TokKind::Redirect;
-                if (i + 1 < n && text[i + 1] == '<') {
+                if (starts_at(text, i, "<<<")) {
+                    // Here-string: the operand is an ordinary word, not a body.
+                    op = "<<<";
+                    i += 3;
+                } else if (starts_at(text, i, "<<-")) {
+                    op = "<<-";
+                    i += 3;
+                } else if (i + 1 < n && text[i + 1] == '<') {
                     op = "<<";
                     i += 2;
                 } else if (i + 1 < n && text[i + 1] == '>') {
@@ -269,13 +361,21 @@ Scan scan(std::string_view text) {
                     ++i;
                 }
             }
+            const bool heredoc    = op == "<<" || op == "<<-";
+            const bool strip_tabs = op == "<<-";
             token.text = std::move(op);
             if (!push(std::move(token))) {
                 break;
             }
+            if (heredoc) {
+                expect_heredoc      = true;
+                expect_heredoc_tabs = strip_tabs;
+            }
             continue;
         }
         if (c == '(' || c == ')') {
+            expect_heredoc      = false;
+            expect_heredoc_tabs = false;
             Token token;
             token.kind = TokKind::Structural;
             token.text = std::string(1, c);
@@ -289,6 +389,8 @@ Scan scan(std::string_view text) {
             const bool isolated =
                 (i == 0 || is_sep(text[i - 1])) && (i + 1 >= n || is_sep(text[i + 1]));
             if (isolated) {
+                expect_heredoc      = false;
+                expect_heredoc_tabs = false;
                 Token token;
                 token.kind = TokKind::Structural;
                 token.text = std::string(1, c);
@@ -518,6 +620,17 @@ Scan scan(std::string_view text) {
         token.text          = std::move(word);
         token.single_quoted = saw_single;
         token.double_quoted = saw_double;
+        if (expect_heredoc) {
+            // `had_unexpanded` means the delimiter is not a fixed string; the
+            // body boundary cannot be proven, so fall back to parsing it.
+            if (!token.had_unexpanded) {
+                pending_heredocs.push_back(HeredocBody{
+                    token.text, expect_heredoc_tabs,
+                    token.single_quoted || token.double_quoted});
+            }
+            expect_heredoc      = false;
+            expect_heredoc_tabs = false;
+        }
         if (!push(std::move(token))) {
             break;
         }
@@ -1222,11 +1335,12 @@ ShellCommandRisk classify_impl(std::string_view             text,
     if (text.empty()) {
         return ShellCommandRisk::None;
     }
-    if (is_fork_bomb(text)) {
+
+    const Scan        s            = scan(text);
+    const std::string literal_text = blank_heredoc_ranges(text, s, /*quoted_only=*/false);
+    if (is_fork_bomb(literal_text)) {
         return ShellCommandRisk::Forbid;
     }
-
-    const Scan        s   = scan(text);
     ShellCommandRisk  best = ShellCommandRisk::None;
     std::filesystem::path cur = cwd;
     bool              cwd_known = true;
@@ -1250,7 +1364,8 @@ ShellCommandRisk classify_impl(std::string_view             text,
         i = j;
     }
 
-    for (const std::string& sub : collect_substitutions(text)) {
+    for (const std::string& sub :
+         collect_substitutions(blank_heredoc_ranges(text, s, /*quoted_only=*/true))) {
         if (depth >= kMaxDepth) {
             if (looks_destructive(sub)) {
                 best = max_risk(best, ShellCommandRisk::Confirm);
@@ -1262,7 +1377,7 @@ ShellCommandRisk classify_impl(std::string_view             text,
         }
     }
 
-    if (s.truncated && looks_destructive(text)) {
+    if (s.truncated && looks_destructive(literal_text)) {
         best = max_risk(best, ShellCommandRisk::Confirm);
     }
     return best;
@@ -3989,6 +4104,7 @@ ShellClassification classify_shell_command_with_scope(
     const std::filesystem::path effective = cwd.empty() ? roots.primary : cwd;
     const std::string analysis =
         normalize_literal_loops(text, roots, effective).value_or(std::string{text});
+    const Scan scanned = scan(analysis);
     out.risk = classify_impl(analysis, roots, effective, kernel_confinement, 0,
                              canonical_tmp_root);
 
@@ -3996,7 +4112,6 @@ ShellClassification classify_shell_command_with_scope(
         scope_impl(analysis, roots, effective, kernel_confinement, relaxed_sed,
                    canonical_tmp_root);
     bool protected_target = scope.protected_target;
-    const Scan scanned = scan(analysis);
     if (scan_protected_tokens(scanned.tokens, roots, effective)) {
         protected_target = true;
     }
@@ -4015,7 +4130,8 @@ ShellClassification classify_shell_command_with_scope(
         out.scope = ShellTargetScope::Unknown;
     } else {
         out.scope = scope.scope;
-        if (has_unterminated_quote(text)) {
+        if (has_unterminated_quote(
+                blank_heredoc_ranges(analysis, scanned, /*quoted_only=*/false))) {
             out.scope = ShellTargetScope::Unknown;
         }
     }

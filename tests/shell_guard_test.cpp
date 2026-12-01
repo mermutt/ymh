@@ -5,6 +5,7 @@
 
 #include "test_support.hpp"
 
+#include "ymh/policy/critical_path.hpp"
 #include "ymh/policy/permission_policy.hpp"
 #include "ymh/policy/shell_guard.hpp"
 
@@ -138,6 +139,90 @@ TEST(ShellGuard, DotYmhMetadataPathIsProtected) {
         workspace.root,
         "grep -n foo " + workspace.root.string() + "/.ymh/sessions/abc/events.jsonl");
     EXPECT_TRUE(classification.path_protected);
+}
+
+// A heredoc body is stdin data, never shell syntax. A quoted delimiter also
+// disables expansion, so redirects/backticks inside the body must not make the
+// command critical.
+ymh::CriticalPathResult critical_for(const std::filesystem::path& root,
+                                     const std::string&           command) {
+    PermissionRequest request;
+    request.tool      = "shell";
+    request.arguments = nlohmann::json{{"command", command}};
+    request.root      = root;
+    request.roots     = {root};
+    return ymh::critical_path(request);
+}
+
+TEST(ShellGuard, QuotedHeredocRedirectIsNotACriticalPath) {
+    TempWorkspace workspace;
+    const std::string command =
+        "cd " + workspace.root.string() +
+        " && cat <<'EOF'\n"
+        "echo hi > /etc/passwd\n"
+        "EOF\n";
+    const ShellClassification classification = classify(workspace.root, command);
+    EXPECT_EQ(classification.risk, ymh::ShellCommandRisk::None);
+    EXPECT_FALSE(classification.path_protected);
+    EXPECT_EQ(evaluate_shell(workspace.root, command), PolicyVerdict::Allow);
+    EXPECT_FALSE(critical_for(workspace.root, command).critical);
+}
+
+TEST(ShellGuard, QuotedHeredocBackticksAreLiteral) {
+    TempWorkspace workspace;
+    const std::string command =
+        "cd " + workspace.root.string() +
+        " && python3 - <<'PY'\n"
+        "s = open('plan.md').read()\n"
+        "# a > /etc/passwd and `rm -rf /etc` are data here\n"
+        "PY\n";
+    EXPECT_EQ(classify(workspace.root, command).risk, ymh::ShellCommandRisk::None);
+    EXPECT_EQ(evaluate_shell(workspace.root, command), PolicyVerdict::Allow);
+    EXPECT_FALSE(critical_for(workspace.root, command).critical);
+}
+
+TEST(ShellGuard, UnquotedHeredocSubstitutionIsStillCritical) {
+    TempWorkspace workspace;
+    // No quotes on the delimiter: the shell runs `$(...)` in the body.
+    const std::string command =
+        "cd " + workspace.root.string() +
+        " && cat <<EOF\n"
+        "$(rm -rf /etc)\n"
+        "EOF\n";
+    EXPECT_EQ(evaluate_shell(workspace.root, command), PolicyVerdict::Ask);
+    EXPECT_TRUE(critical_for(workspace.root, command).critical);
+}
+
+TEST(ShellGuard, UnquotedHeredocRedirectIsData) {
+    TempWorkspace workspace;
+    const std::string command =
+        "cd " + workspace.root.string() +
+        " && cat <<EOF\n"
+        "echo hi > /etc/passwd\n"
+        "EOF\n";
+    // The redirect is body text, not a shell operator; only the substitution
+    // scan matters for an unquoted body.
+    EXPECT_EQ(classify(workspace.root, command).risk, ymh::ShellCommandRisk::None);
+    EXPECT_FALSE(critical_for(workspace.root, command).critical);
+}
+
+TEST(ShellGuard, DashHeredocSkipsTabIndentedBody) {
+    TempWorkspace workspace;
+    const std::string command =
+        "cd " + workspace.root.string() +
+        " && cat <<-'EOF'\n"
+        "\techo hi > /etc/passwd\n"
+        "\tEOF\n";
+    EXPECT_EQ(classify(workspace.root, command).risk, ymh::ShellCommandRisk::None);
+    EXPECT_FALSE(critical_for(workspace.root, command).critical);
+}
+
+TEST(ShellGuard, HereStringOperandIsNotAHeredoc) {
+    TempWorkspace workspace;
+    const std::string command =
+        "cd " + workspace.root.string() + " && cat <<< 'echo hi > /etc/passwd'";
+    EXPECT_EQ(classify(workspace.root, command).risk, ymh::ShellCommandRisk::None);
+    EXPECT_FALSE(critical_for(workspace.root, command).critical);
 }
 
 } // namespace
