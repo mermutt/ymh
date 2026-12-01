@@ -2085,6 +2085,9 @@ bool git_metadata_readable(std::string_view text, std::string_view executable,
            tail.rfind("hooks", 0) != 0 && tail.rfind("credentials", 0) != 0;
 }
 
+std::vector<std::size_t> sed_program_tokens(const std::vector<Token>& toks,
+                                            std::size_t b, std::size_t e);
+
 bool scan_protected_tokens(const std::vector<Token>& toks, const RootSet& roots,
                            const std::filesystem::path& cwd) {
     std::size_t i = 0;
@@ -2108,6 +2111,9 @@ bool scan_protected_tokens(const std::vector<Token>& toks, const RootSet& roots,
         const std::optional<std::size_t> pattern_token =
             read_only && grep_family(executable) ? grep_pattern_token(toks, i, j)
                                                  : std::nullopt;
+        const std::vector<std::size_t> sed_programs =
+            executable == "sed" ? sed_program_tokens(toks, i, j)
+                                : std::vector<std::size_t>{};
         // 110-D1/113-D2: a read-only git invocation may name `.git` explicitly
         // through `--git-dir`/`-C`/`--work-tree`; those operands are metadata
         // reads, not protected writes. Every other token is still scanned.
@@ -2154,6 +2160,10 @@ bool scan_protected_tokens(const std::vector<Token>& toks, const RootSet& roots,
                 continue;
             }
             if (pattern_token.has_value() && k == *pattern_token) {
+                continue;
+            }
+            if (std::find(sed_programs.begin(), sed_programs.end(), k) !=
+                sed_programs.end()) {
                 continue;
             }
             if (scan_token_protected(toks[k].text, roots, cwd, read_only)) {
@@ -2601,18 +2611,25 @@ bool sed_label_char(char c) {
 }
 
 bool sed_script_read_only(std::string_view s, bool had_unexpanded,
-                          bool single_quoted) {
+                          bool single_quoted, bool allow_expansion = false) {
     if (had_unexpanded) {
         return false;
     }
     // 100-D2: these are the only ways a (partly) unquoted token can glob,
     // brace-expand, expand a variable, or continue a line. `,` stays allowed
-    // because it is the address-range separator.
+    // because it is the address-range separator. `allow_expansion` relaxes the
+    // path-safety scan for a script argument: a glob in program text is not a
+    // path, and the path-effect commands below are still rejected.
     for (char c : s) {
-        if (c == '$' || c == '`' || c == '*' || c == '?' || c == '[' ||
-            c == '{' || c == '}' || c == '\\') {
-            return false;
+        if (c != '$' && c != '`' && c != '*' && c != '?' && c != '[' &&
+            c != '{' && c != '}' && c != '\\') {
+            continue;
         }
+        if (allow_expansion && (c == '*' || c == '?' || c == '[' || c == '{' ||
+                                c == '}')) {
+            continue;
+        }
+        return false;
     }
     if (!single_quoted && !s.empty() && s.front() == '~') {
         return false;
@@ -2700,6 +2717,71 @@ bool sed_script_read_only(std::string_view s, bool had_unexpanded,
         }
     }
     return true;
+}
+
+// The sed program itself is not a path operand. `scan_protected_tokens` scans
+// every word for `.git`/`.ymh`, and a regex such as `s/=.*//` splits into a
+// root-level `.*` glob that matches `.git`. Return the token indices holding a
+// program that cannot write or read another path (`w/W/e/r/R` reject below), so
+// the path scan can skip them.
+std::vector<std::size_t> sed_program_tokens(const std::vector<Token>& toks,
+                                            std::size_t b, std::size_t e) {
+    std::vector<std::size_t> out;
+    bool                     saw_script = false;
+    bool                     end_opts   = false;
+    for (std::size_t k = b + 1; k < e; ++k) {
+        if (toks[k].kind != TokKind::Word) {
+            continue;
+        }
+        const std::string& w = toks[k].text;
+        if (!end_opts && w == "--") {
+            end_opts = true;
+            continue;
+        }
+        if (!end_opts && w.size() > 1 && w.front() == '-') {
+            if (w == "-e" || w == "--expression") {
+                if (k + 1 < e && toks[k + 1].kind == TokKind::Word) {
+                    if (sed_script_read_only(toks[k + 1].text,
+                                             toks[k + 1].had_unexpanded,
+                                             toks[k + 1].single_quoted,
+                                             /*allow_expansion=*/true)) {
+                        out.push_back(k + 1);
+                    }
+                    ++k;
+                }
+                saw_script = true;
+                continue;
+            }
+            if (w.rfind("--expression=", 0) == 0) {
+                if (sed_script_read_only(std::string_view{w}.substr(13),
+                                         toks[k].had_unexpanded, toks[k].single_quoted,
+                                         /*allow_expansion=*/true)) {
+                    out.push_back(k);
+                }
+                saw_script = true;
+                continue;
+            }
+            if (w.rfind("-e", 0) == 0) {
+                if (sed_script_read_only(std::string_view{w}.substr(2),
+                                         toks[k].had_unexpanded, toks[k].single_quoted,
+                                         /*allow_expansion=*/true)) {
+                    out.push_back(k);
+                }
+                saw_script = true;
+                continue;
+            }
+            continue;
+        }
+        if (!saw_script) {
+            saw_script = true;
+            if (sed_script_read_only(w, toks[k].had_unexpanded, toks[k].single_quoted,
+                                     /*allow_expansion=*/true)) {
+                out.push_back(k);
+            }
+            continue;
+        }
+    }
+    return out;
 }
 
 bool sed_operand_safe(std::string_view s, bool had_unexpanded) {

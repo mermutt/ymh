@@ -225,4 +225,47 @@ TEST(ShellGuard, HereStringOperandIsNotAHeredoc) {
     EXPECT_FALSE(critical_for(workspace.root, command).critical);
 }
 
+// A sed program is not a path operand. `s/=.*//` splits at `=` into a
+// root-level `.*` glob that matches `.git`; scanning it as a path made every
+// redaction command a protected-path deny.
+TEST(ShellGuard, SedSubstitutionRegexIsProgramText) {
+    TempWorkspace workspace;
+    const ShellClassification classification = classify(workspace.root, "sed 's/=.*//p'");
+    EXPECT_FALSE(classification.path_protected);
+    EXPECT_EQ(evaluate_shell(workspace.root, "sed 's/=.*//p'"), PolicyVerdict::Allow);
+    EXPECT_FALSE(critical_for(workspace.root, "sed 's/=.*//p'").critical);
+}
+
+TEST(ShellGuard, SedReadsOutsideFileWithoutAPathDeny) {
+    TempWorkspace workspace;
+    const std::string command =
+        "sed -n 's/=.*/=<redacted>/' ~/.claude/.env; echo '----env----'; "
+        "env | cut -d= -f1 | grep -i -E 'github|gh|token'";
+    EXPECT_FALSE(classify(workspace.root, command).path_protected);
+    EXPECT_EQ(evaluate_shell(workspace.root, command), PolicyVerdict::Allow);
+    EXPECT_FALSE(critical_for(workspace.root, command).critical);
+}
+
+TEST(ShellGuard, RedactionPipelineIsNotAProtectedPath) {
+    TempWorkspace workspace;
+    const std::string command =
+        "grep -o '^[A-Za-z]*' ~/.claude/.env 2>/dev/null | head -20; echo '----'; "
+        "env | grep -i -E 'github|gh_' | sed 's/=.*/=<redacted>/'";
+    EXPECT_FALSE(classify(workspace.root, command).path_protected);
+    EXPECT_EQ(evaluate_shell(workspace.root, command), PolicyVerdict::Allow);
+    EXPECT_FALSE(critical_for(workspace.root, command).critical);
+}
+
+TEST(ShellGuard, SedWriteCommandPathStaysProtected) {
+    TempWorkspace workspace;
+    EXPECT_TRUE(classify(workspace.root, "sed 's/a/b/w .git/config'").path_protected);
+    EXPECT_EQ(evaluate_shell(workspace.root, "sed 's/a/b/w .git/config'"),
+              PolicyVerdict::Deny);
+}
+
+TEST(ShellGuard, SedReadCommandPathStaysProtected) {
+    TempWorkspace workspace;
+    EXPECT_TRUE(classify(workspace.root, "sed 'r .git/config'").path_protected);
+}
+
 } // namespace
