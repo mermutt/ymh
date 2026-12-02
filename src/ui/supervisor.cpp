@@ -2567,14 +2567,31 @@ private:
         }
     }
 
-    void on_link_state(const WorkspaceId& workspace, SupervisorLinkState state, std::string) {
-        enqueue([this, workspace, state] {
+    void on_link_state(const WorkspaceId& workspace, SupervisorLinkState state,
+                       std::string detail) {
+        enqueue([this, workspace, state, detail = std::move(detail)] {
             const auto it = model_.workspaces.find(workspace);
             if (it == model_.workspaces.end()) {
                 return;
             }
             it->second.daemonStatus = daemon_status_for(state);
             apply_daemon_status_liveness(it->second, it->second.daemonStatus);
+            // A failed attach must be visible even when the workspace has no
+            // modeled session yet: the pane is otherwise empty/black with no
+            // diagnostic. `Dead` repeats on every reconnect attempt, so notify
+            // only when the reason changes or after a cooldown.
+            if (state == SupervisorLinkState::Dead && !detail.empty()) {
+                const auto now = std::chrono::steady_clock::now();
+                auto&      last = last_link_notice_[workspace];
+                if (last.first != detail ||
+                    last.second.time_since_epoch().count() == 0 ||
+                    now - last.second >= std::chrono::seconds(10)) {
+                    last = {detail, now};
+                    const std::string& title =
+                        it->second.title.empty() ? it->second.cwd : it->second.title;
+                    push_notice("workspace " + title + ": " + detail);
+                }
+            }
             // 77-D3: a dropped link can never deliver ReplayComplete, so clear
             // every optimistic placeholder in the workspace.
             if (state == SupervisorLinkState::Detached ||
@@ -5232,6 +5249,11 @@ private:
     nlohmann::json agent_select_reply_      = nlohmann::json::object();
     int            agent_select_error_      = 0;
     std::map<WorkspaceId, SupervisorWorkspace> specs_;
+    // Last `Dead` reason surfaced per workspace, so a reconnect storm does not
+    // flood the notice ring.
+    std::map<WorkspaceId,
+             std::pair<std::string, std::chrono::steady_clock::time_point>>
+        last_link_notice_;
     std::map<WorkspaceId, std::unique_ptr<SupervisorConnection>> connections_;
     // 58-I22/A5: the children the view currently tracks, each mapped to the
     // workspace it was materialized in (recorded at track time, so a drop after

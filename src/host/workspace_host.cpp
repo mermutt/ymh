@@ -38,6 +38,7 @@
 #include "ymh/agent/agent_registry.hpp"
 #include "ymh/agent/turn_executor.hpp"
 #include "ymh/agent/workspace_runtime.hpp"
+#include "ymh/core/thread_name.hpp"
 #include "ymh/cli/wiring.hpp"
 #include "ymh/config/config.hpp"
 #include "ymh/core/event.hpp"
@@ -1285,6 +1286,7 @@ std::shared_ptr<const std::vector<SupervisorId>> WorkspaceHost::Impl::ownerSnaps
 }
 
 void WorkspaceHost::Impl::ownerWatchdogLoop() {
+    set_current_thread_name("ymh-watchdog");
     const std::chrono::milliseconds idle_timeout = protocol::TransportLimits{}.idle_timeout;
     // 16 §5.1 (R4-L4): the whole-teardown bound = 3 * shutdown_grace (session
     // drain/close, waitForDrain, TurnExecutor::drain) + 2 * watchdog_interval

@@ -116,6 +116,8 @@ private:
     std::unique_ptr<asio::io_context>        owned_io_;
     asio::io_context*                        io_ = nullptr;
     asio::local::stream_protocol::acceptor   acceptor_;
+    asio::steady_timer                       accept_retry_timer_;
+    std::chrono::steady_clock::time_point    last_accept_error_log_{};
     std::thread                              thread_;
     std::atomic<bool>                        stopping_{false};
     std::atomic<bool>                        started_{false};

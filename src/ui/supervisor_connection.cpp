@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "ymh/core/logging.hpp"
+#include "ymh/core/thread_name.hpp"
 
 namespace ymh::ui {
 namespace {
@@ -51,7 +52,10 @@ void SupervisorConnection::start() {
         return;
     }
     started_ = true;
-    pump_ = std::thread([this] { pump(); });
+    pump_ = std::thread([this] {
+        set_current_thread_name("ymh-pump");
+        pump();
+    });
 }
 
 void SupervisorConnection::stop() {

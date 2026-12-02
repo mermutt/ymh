@@ -22,6 +22,8 @@
 #include <sys/types.h>
 #include <sys/un.h>
 
+#include "ymh/core/logging.hpp"
+#include "ymh/core/thread_name.hpp"
 #include "ymh/registry/registry.hpp"
 #include "ymh/transport/host_connection.hpp"
 
@@ -227,7 +229,8 @@ TransportServer::TransportServer(ProtocolServer& server, std::string socket_path
       limits_(limits),
       owned_io_(std::make_unique<asio::io_context>()),
       io_(owned_io_.get()),
-      acceptor_(*io_) {}
+      acceptor_(*io_),
+      accept_retry_timer_(*io_) {}
 
 TransportServer::TransportServer(ProtocolServer& server, std::string socket_path,
                                  asio::io_context& io, TransportLimits limits)
@@ -235,7 +238,8 @@ TransportServer::TransportServer(ProtocolServer& server, std::string socket_path
       socket_path_(std::move(socket_path)),
       limits_(limits),
       io_(&io),
-      acceptor_(*io_) {}
+      acceptor_(*io_),
+      accept_retry_timer_(*io_) {}
 
 TransportServer::~TransportServer() { stop(); }
 
@@ -310,6 +314,7 @@ void TransportServer::start(const HostBootId& expected_predecessor_boot_id) {
     {
         std::lock_guard lock(post_mutex_);
         thread_ = std::thread([this] {
+            set_current_thread_name("ymh-io");
             if (on_runner_start_) {
                 on_runner_start_();
             }
@@ -328,6 +333,7 @@ void TransportServer::stop() {
         if (started_.load()) {
             asio::post(*io_, [this] {
                 std::error_code error;
+                accept_retry_timer_.cancel();
                 acceptor_.close(error);
                 const std::vector<std::shared_ptr<SocketSession>> snapshot(sessions_.begin(),
                                                                            sessions_.end());
@@ -359,19 +365,40 @@ void TransportServer::stop() {
 void TransportServer::do_accept() {
     acceptor_.async_accept([this](const std::error_code& error,
                                   asio::local::stream_protocol::socket socket) {
-        if (!error) {
-            auto session = std::make_shared<SocketSession>(
-                *io_, server_, std::move(socket), limits_, [this](SocketSession* closed) {
-                    for (auto it = sessions_.begin(); it != sessions_.end(); ++it) {
-                        if (it->get() == closed) {
-                            sessions_.erase(it);
-                            break;
-                        }
-                    }
-                });
-            sessions_.insert(session);
-            session->start();
+        if (error) {
+            if (stopping_.load()) {
+                return;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (last_accept_error_log_.time_since_epoch().count() == 0 ||
+                now - last_accept_error_log_ >= std::chrono::seconds(1)) {
+                last_accept_error_log_ = now;
+                category_logger(LogCategory::Network)
+                    .warn("transport: accept failed: " + error.message());
+            }
+            // A persistent accept error (EMFILE/ENFILE, a broken backlog entry)
+            // must never re-arm synchronously: `async_accept` would complete
+            // immediately and spin the io thread at 100% CPU. Retry on a timer;
+            // `stopping_` also guards a closed acceptor.
+            accept_retry_timer_.expires_after(std::chrono::milliseconds{50});
+            accept_retry_timer_.async_wait([this](const std::error_code& wait_error) {
+                if (!wait_error && !stopping_.load()) {
+                    do_accept();
+                }
+            });
+            return;
         }
+        auto session = std::make_shared<SocketSession>(
+            *io_, server_, std::move(socket), limits_, [this](SocketSession* closed) {
+                for (auto it = sessions_.begin(); it != sessions_.end(); ++it) {
+                    if (it->get() == closed) {
+                        sessions_.erase(it);
+                        break;
+                    }
+                }
+            });
+        sessions_.insert(session);
+        session->start();
         if (!stopping_.load()) {
             do_accept();
         }

@@ -21,6 +21,7 @@ add_executable(ymh_file_store_tests
     provider_error_test.cpp
     compaction_budget_test.cpp
     shell_guard_test.cpp
+    thread_name_test.cpp
     permission_reload_test.cpp
     workspace_runtime_reload_test.cpp
     config_fingerprint_test.cpp

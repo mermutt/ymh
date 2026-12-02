@@ -30,6 +30,7 @@
 #include "ymh/commands/command_registry.hpp"
 #include "ymh/core/event_bus.hpp"
 #include "ymh/core/logging.hpp"
+#include "ymh/core/thread_name.hpp"
 #include "ymh/execution/config.hpp"
 #include "ymh/execution/environment.hpp"
 #include "ymh/execution/output.hpp"
@@ -275,6 +276,7 @@ public:
             return false;
         }
         std::thread([this, child] {
+            set_current_thread_name("ymh-subagent");
             static_cast<void>(service_->runBackgroundActivation(child));
         }).detach();
         return true;

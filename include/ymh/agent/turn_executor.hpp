@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "ymh/core/event.hpp"
+#include "ymh/core/thread_name.hpp"
 
 namespace ymh {
 
@@ -107,7 +108,7 @@ private:
         bool                                         stopping = false;
     };
 
-    void workerLoop(const std::shared_ptr<State>& state);
+    void workerLoop(const std::shared_ptr<State>& state, std::size_t index);
 
     const std::size_t        max_workers_;
     const std::size_t        queue_capacity_;
@@ -122,7 +123,8 @@ inline TurnExecutor::TurnExecutor(std::size_t max_workers, std::size_t queue_cap
       state_(std::make_shared<State>()) {
     workers_.reserve(max_workers_);
     for (std::size_t index = 0; index < max_workers_; ++index) {
-        workers_.emplace_back([this, state = state_]() { workerLoop(state); });
+        workers_.emplace_back(
+            [this, state = state_, index]() { workerLoop(state, index); });
     }
 }
 
@@ -193,7 +195,9 @@ inline std::size_t TurnExecutor::inFlight() const noexcept {
     return state_->queue.size() + state_->active;
 }
 
-inline void TurnExecutor::workerLoop(const std::shared_ptr<State>& state) {
+inline void TurnExecutor::workerLoop(const std::shared_ptr<State>& state,
+                                     std::size_t                  index) {
+    set_current_thread_name("ymh-turn-" + std::to_string(index));
     for (;;) {
         Task task;
         {
