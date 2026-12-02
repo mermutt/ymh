@@ -4,6 +4,7 @@
 // `ymh workspace list`. Kept in the registry component so the CLI layer only
 // forwards argv; all registry knowledge stays here.
 
+#include <cstddef>
 #include <iosfwd>
 #include <optional>
 #include <string>
@@ -31,6 +32,18 @@ struct WorkspaceTargetResolution {
 int run_workspace_command(const std::vector<std::string>& args,
                           std::ostream& out,
                           std::ostream& err);
+
+// `ymh workspace log [<target>] [--lines N]`: print the tail of the
+// workspace's daemon log (`<root>/.ymh/host.log`) through the trusted CLI.
+// The shell guard keeps `<root>/.ymh` closed to commands; this is the
+// sanctioned read path for crash/spin diagnosis. `<target>` may be a path, a
+// workspace ID, a display title, or an unambiguous prefix (default: cwd).
+// `lines == 0` prints the whole file. Exit 0 printed, 1 missing/unreadable,
+// 2 usage/unknown/ambiguous target.
+int run_workspace_log(const std::vector<std::string>& args,
+                      std::size_t                    lines,
+                      std::ostream&                  out,
+                      std::ostream&                  err);
 
 // 112-D1: `ymh workspace remove <target> [--yes]`. Deletes a *non-running*
 // workspace's registry row after removing its session junction rows (mirrors

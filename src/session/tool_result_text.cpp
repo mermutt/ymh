@@ -43,7 +43,8 @@ std::string denial_detail(std::string_view reason) {
     if (reason == "rule") return "denied by a permission rule";
     if (reason == "permission:protected-path") {
         return "protected path (`.ymh` is internal: use `ymh list`, `ymh show`, "
-               "`ymh replay`, or `ymh doctor` for session state)";
+               "`ymh replay`, `ymh doctor`, or `ymh workspace log` for session and "
+               "daemon state)";
     }
     return bounded_ascii(reason, kMaxDenialReasonBytes);
 }

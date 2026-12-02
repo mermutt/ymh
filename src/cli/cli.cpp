@@ -1481,6 +1481,14 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
     workspace_add->add_option("path", workspace_path, "Workspace path")->required();
     CLI::App*   workspace_list =
         workspace->add_subcommand("list", "List registered workspaces and their daemon state");
+    CLI::App*   workspace_log =
+        workspace->add_subcommand("log", "Print the tail of a workspace daemon log");
+    std::string workspace_log_target;
+    std::size_t workspace_log_lines = 200;
+    workspace_log->add_option("target", workspace_log_target,
+                              "Workspace ID, path, title, or prefix (default: cwd)");
+    workspace_log->add_option("--lines", workspace_log_lines, "Lines to print (0 = all)")
+        ->default_val(200);
     CLI::App*   workspace_stop = workspace->add_subcommand("stop", "Stop a workspace daemon");
     std::string workspace_stop_target;
     bool        workspace_stop_force = false;
@@ -1578,6 +1586,12 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
             }
         } else if (workspace_list->parsed()) {
             invocation.workspace_args.emplace_back("list");
+        } else if (workspace_log->parsed()) {
+            invocation.workspace_args.emplace_back("log");
+            if (!workspace_log_target.empty()) {
+                invocation.workspace_args.push_back(workspace_log_target);
+            }
+            invocation.workspace_lines = workspace_log_lines;
         } else if (workspace_stop->parsed()) {
             invocation.workspace_args.emplace_back("stop");
             if (!workspace_stop_target.empty()) {
@@ -1768,6 +1782,10 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             return session_fork(root, invocation.session, out, err);
 
         case CliInvocation::Command::Workspace:
+            if (!invocation.workspace_args.empty() && invocation.workspace_args[0] == "log") {
+                return run_workspace_log(invocation.workspace_args, invocation.workspace_lines,
+                                         out, err);
+            }
             if (!invocation.workspace_args.empty() && invocation.workspace_args[0] == "stop") {
                 return run_workspace_stop(invocation.workspace_args, invocation.workspace_force,
                                           out, err);

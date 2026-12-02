@@ -52,6 +52,7 @@ struct CliInvocation {
     bool        version_requested = false;
     bool        workspace_force = false;   // `workspace stop --force` (§4.6)
     bool        workspace_yes = false;     // `workspace remove --yes`
+    std::size_t workspace_lines = 200;     // `workspace log --lines` (0 => all)
     std::vector<std::string> workspace_args;
 
     // 88-A1: `ymh doctor --json`.

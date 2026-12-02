@@ -1,7 +1,9 @@
 #include "ymh/registry/workspace_cli.hpp"
 
 #include <cstddef>
+#include <deque>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -139,7 +141,7 @@ WorkspaceTargetResolution resolve_workspace_target(const WorkspaceRegistry& regi
 int run_workspace_command(const std::vector<std::string>& args, std::ostream& out,
                           std::ostream& err) {
     if (args.empty()) {
-        err << "usage: ymh workspace <add|list|stop|restart|remove> ...\n";
+        err << "usage: ymh workspace <add|list|log|stop|restart|remove> ...\n";
         return 2;
     }
     if (args[0] == "add") {
@@ -148,8 +150,90 @@ int run_workspace_command(const std::vector<std::string>& args, std::ostream& ou
     if (args[0] == "list") {
         return workspace_list(out, err);
     }
+    if (args[0] == "log") {
+        return run_workspace_log(args, 200, out, err);
+    }
     err << "ymh: unknown workspace command: " << args[0] << '\n';
     return 2;
+}
+
+int run_workspace_log(const std::vector<std::string>& args, std::size_t lines,
+                      std::ostream& out, std::ostream& err) {
+    if (args.size() > 2) {
+        err << "ymh: usage: ymh workspace log [<workspace-id|path|title-prefix>] [--lines N]\n";
+        return 2;
+    }
+
+    std::filesystem::path root;
+    if (args.size() < 2 || args[1].empty()) {
+        std::error_code error;
+        root = std::filesystem::current_path(error);
+        if (error) {
+            err << "ymh: cannot resolve the current directory: " << error.message() << '\n';
+            return 2;
+        }
+    } else {
+        std::error_code error;
+        const std::filesystem::path candidate{args[1]};
+        std::filesystem::path       resolved = std::filesystem::weakly_canonical(
+            candidate.is_absolute() ? candidate
+                                    : std::filesystem::current_path(error) / candidate,
+            error);
+        if (!error && std::filesystem::is_directory(resolved, error)) {
+            root = std::move(resolved);
+        } else {
+            // Fall back to the registry: an ID, display title, or prefix.
+            try {
+                const auto registry = WorkspaceRegistry::openReadOnly(default_registry_config());
+                WorkspaceTargetResolution resolution =
+                    resolve_workspace_target(*registry, args[1]);
+                if (!resolution.ambiguous.empty()) {
+                    err << "ymh: " << resolution.ambiguous.size() << " workspaces start with '"
+                        << args[1] << "':\n";
+                    for (const WorkspaceRecord& record : resolution.ambiguous) {
+                        err << "  " << record.id.value << '\t'
+                            << record.canonicalPath.string() << '\t' << record.displayTitle
+                            << '\n';
+                    }
+                    return 2;
+                }
+                if (resolution.resolved.has_value()) {
+                    root = resolution.resolved->canonicalPath;
+                }
+            } catch (const std::exception& registry_error) {
+                err << "ymh: registry unavailable: " << registry_error.what() << '\n';
+                return 3;
+            }
+        }
+    }
+    if (root.empty()) {
+        err << "ymh: unknown workspace: " << (args.size() >= 2 ? args[1] : std::string{})
+            << '\n';
+        return 2;
+    }
+
+    const std::filesystem::path log = root / ".ymh" / "host.log";
+    std::ifstream               input{log, std::ios::binary};
+    if (!input) {
+        err << "ymh: host log not found: " << log << '\n';
+        return 1;
+    }
+    std::deque<std::string> tail;
+    std::string             line;
+    while (std::getline(input, line)) {
+        tail.push_back(std::move(line));
+        if (lines != 0 && tail.size() > lines) {
+            tail.pop_front();
+        }
+    }
+    if (!input.eof()) {
+        err << "ymh: cannot read host log: " << log << '\n';
+        return 1;
+    }
+    for (const std::string& entry : tail) {
+        out << entry << '\n';
+    }
+    return 0;
 }
 
 int run_workspace_remove(const std::vector<std::string>& args, bool assume_yes, std::ostream& out,
