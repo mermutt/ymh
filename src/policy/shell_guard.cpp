@@ -2035,6 +2035,41 @@ std::optional<std::size_t> grep_pattern_token(const std::vector<Token>& toks,
     return std::nullopt;
 }
 
+// grep/rg exclusion and inclusion options carry globs, not paths. Only
+// `--exclude-from=FILE` names a file and stays in the path scan.
+std::vector<std::size_t> grep_glob_option_tokens(const std::vector<Token>& toks,
+                                                 std::size_t b, std::size_t e) {
+    std::vector<std::size_t> out;
+    static constexpr std::string_view kInline[] = {
+        "--exclude=", "--exclude-dir=", "--include=", "--include-dir=",
+        "--glob=", "--iglob=", "--type-add="};
+    for (std::size_t k = b + 1; k < e; ++k) {
+        if (toks[k].kind != TokKind::Word) {
+            continue;
+        }
+        const std::string& w = toks[k].text;
+        bool               inline_glob = false;
+        for (const std::string_view prefix : kInline) {
+            if (w.rfind(prefix, 0) == 0) {
+                inline_glob = true;
+                break;
+            }
+        }
+        if (inline_glob) {
+            out.push_back(k);
+            continue;
+        }
+        const bool takes_operand =
+            w == "--exclude" || w == "--exclude-dir" || w == "--include" ||
+            w == "--include-dir" || w == "--glob" || w == "--iglob" || w == "-g";
+        if (takes_operand && k + 1 < e && toks[k + 1].kind == TokKind::Word) {
+            out.push_back(k + 1);
+            ++k;
+        }
+    }
+    return out;
+}
+
 bool git_metadata_readable(std::string_view text, std::string_view executable,
                            const RootSet& roots,
                            const std::filesystem::path& cwd) {
@@ -2114,6 +2149,9 @@ bool scan_protected_tokens(const std::vector<Token>& toks, const RootSet& roots,
         const std::vector<std::size_t> sed_programs =
             executable == "sed" ? sed_program_tokens(toks, i, j)
                                 : std::vector<std::size_t>{};
+        const std::vector<std::size_t> grep_globs =
+            grep_family(executable) ? grep_glob_option_tokens(toks, i, j)
+                                    : std::vector<std::size_t>{};
         // 110-D1/113-D2: a read-only git invocation may name `.git` explicitly
         // through `--git-dir`/`-C`/`--work-tree`; those operands are metadata
         // reads, not protected writes. Every other token is still scanned.
@@ -2164,6 +2202,10 @@ bool scan_protected_tokens(const std::vector<Token>& toks, const RootSet& roots,
             }
             if (std::find(sed_programs.begin(), sed_programs.end(), k) !=
                 sed_programs.end()) {
+                continue;
+            }
+            if (std::find(grep_globs.begin(), grep_globs.end(), k) !=
+                grep_globs.end()) {
                 continue;
             }
             if (scan_token_protected(toks[k].text, roots, cwd, read_only)) {
