@@ -692,42 +692,78 @@ void ProtocolServer::handle_subscribe(Connection& conn, const Request& request, 
         return;
     }
 
-    while (true) {
-        const std::vector<EventRecord> batch = host_.readEvents(params.session, after, kReplayBatch);
-        if (batch.empty()) {
-            break;
+    // Send the SubscribeResult first, then catch up in bounded chunks. A
+    // synchronous loop over the whole log monopolizes the io thread (the
+    // daemon's resume/other requests queue behind it); `advance_replay` posts
+    // one continuation per batch when the daemon wires `setPost`.
+    auto state             = std::make_shared<ReplayState>();
+    state->client          = conn.id;
+    state->subscription    = subscription;
+    state->session         = params.session;
+    state->after           = after;
+    state->replay_only     = replay_only;
+    advance_replay(std::move(state));
+}
+
+void ProtocolServer::advance_replay(std::shared_ptr<ReplayState> state) {
+    for (;;) {
+        Connection* conn = find(state->client);
+        if (conn == nullptr || conn->dropped) {
+            return;
         }
+
+        std::vector<EventRecord> batch;
+        try {
+            batch = host_.readEvents(state->session, state->after, kReplayBatch);
+        } catch (const std::exception&) {
+            drop_client(*conn, "replay failed");
+            return;
+        }
+
+        if (batch.empty()) {
+            if (!state->replay_only && conn->profile == ServerProfile::Interactive) {
+                // 77-D4a: the additive catch-up boundary, distinct from the
+                // read-only `session.replay` `event.unsubscribed` below.
+                enqueue(*conn, notification_json(
+                                   notify::kHostEvent,
+                                   to_json_value(HostNotice{HostNoticeKind::ReplayComplete,
+                                                            config_.workspace, state->session,
+                                                            std::string{}})));
+                conn = find(state->client);
+                if (conn == nullptr || conn->dropped) {
+                    return;
+                }
+            }
+            if (state->replay_only) {
+                enqueue(*conn, notification_json(
+                                   notify::kEventUnsubscribed,
+                                   to_json_value(UnsubscribedNotice{
+                                       SubscriptionId{state->subscription},
+                                       "replay_complete"})));
+                return;
+            }
+            conn->subscriptions[state->subscription] = Subscription{state->session};
+            if (subscribe_observer_ && conn->profile == ServerProfile::Interactive) {
+                SubscribeObserver observer = subscribe_observer_;
+                observer(state->session, conn->id);
+            }
+            return;
+        }
+
         for (const EventRecord& record : batch) {
-            after = record.seq;
-            enqueue(conn, stream_notification(SubscriptionId{subscription}, true, record));
-            if (conn.dropped) {
+            state->after = record.seq;
+            enqueue(*conn, stream_notification(SubscriptionId{state->subscription}, true,
+                                               record));
+            conn = find(state->client);
+            if (conn == nullptr || conn->dropped) {
                 return;
             }
         }
-    }
 
-    if (!replay_only && conn.profile == ServerProfile::Interactive) {
-        // 77-D4a: the additive catch-up boundary, distinct from the read-only
-        // `session.replay` `event.unsubscribed{reason:"replay_complete"}` below.
-        enqueue(conn, notification_json(
-                         notify::kHostEvent,
-                         to_json_value(HostNotice{HostNoticeKind::ReplayComplete,
-                                                  config_.workspace, params.session,
-                                                  std::string{}})));
-    }
-
-    if (replay_only) {
-        enqueue(conn, notification_json(
-                         notify::kEventUnsubscribed,
-                         to_json_value(UnsubscribedNotice{SubscriptionId{subscription},
-                                                          "replay_complete"})));
-        return;
-    }
-    conn.subscriptions[subscription] = Subscription{params.session};
-
-    if (subscribe_observer_ && conn.profile == ServerProfile::Interactive) {
-        SubscribeObserver observer = subscribe_observer_;
-        observer(params.session, conn.id);
+        if (post_) {
+            post_([this, state] { advance_replay(state); });
+            return;
+        }
     }
 }
 

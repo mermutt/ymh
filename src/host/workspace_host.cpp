@@ -987,6 +987,13 @@ HostExitCode WorkspaceHost::Impl::startup() {
                                                    io_);
     transport_->setRunnerStartHook(
         [this] { executor_->bindRunnerThread(std::this_thread::get_id()); });
+    // The subscribe catch-up yields one batch per post; without this the replay
+    // runs to completion on the io thread and a large resume monopolizes it.
+    protocol_->setPost([this](std::function<void()> fn) {
+        if (transport_ != nullptr) {
+            (void)transport_->post(std::move(fn));
+        }
+    });
     permission_adapter_->attach(*protocol_, *transport_);
 
     signals_ = std::make_unique<asio::signal_set>(transport_->io(), SIGTERM, SIGINT, SIGHUP);

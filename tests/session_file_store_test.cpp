@@ -80,6 +80,50 @@ TEST(SessionFileStore, CreateAppendLoadListAndRead) {
     EXPECT_EQ(read_only->leaseState(sid(id)), ymh::LeaseState::Absent);
 }
 
+TEST(SessionFileStore, BatchedReadAfterUsesASequentialCursor) {
+    TempWorkspace workspace;
+    const auto    config = workspace.persistence();
+    const std::string id = fresh_uuid();
+
+    auto store = SessionPersistence::open(config);
+    store->create(root_header(workspace.root, id));
+    for (int index = 1; index <= 20; ++index) {
+        store->append(sid(id), event_for(id, EventType::UserMessage,
+                                         user_payload("m" + std::to_string(index))));
+    }
+
+    // The subscribe replay uses small batches with increasing `after`; the
+    // persistence cursor resumes at the byte after the last returned record
+    // instead of re-parsing the log from zero.
+    ymh::Sequence after = 0;
+    std::vector<ymh::Sequence> sequences;
+    while (true) {
+        const ymh::EventRange batch = store->readAfter(sid(id), after, 3);
+        if (batch.empty()) {
+            break;
+        }
+        for (const ymh::EventRecord& record : batch) {
+            sequences.push_back(record.seq);
+            after = record.seq;
+        }
+    }
+    ASSERT_EQ(sequences.size(), 20U);
+    for (std::size_t index = 0; index < sequences.size(); ++index) {
+        EXPECT_EQ(sequences[index], index + 1);
+    }
+
+    // A mismatched cursor (a full read moved it to the end, then a read from
+    // zero) must fall back to a full scan rather than returning past the end.
+    EXPECT_EQ(store->read(sid(id)).size(), 20U);
+    EXPECT_EQ(store->readAfter(sid(id), 0, 5).size(), 5U);
+
+    // A write after the cursor must be visible on the next sequential read.
+    store->append(sid(id), event_for(id, EventType::UserMessage, user_payload("m21")));
+    const ymh::EventRange tail = store->readAfter(sid(id), 20, 3);
+    ASSERT_EQ(tail.size(), 1U);
+    EXPECT_EQ(tail.front().seq, 21);
+}
+
 TEST(SessionFileStore, ForkAndForkOfForkResolveAscending) {
     TempWorkspace workspace;
     const auto    config = workspace.persistence();

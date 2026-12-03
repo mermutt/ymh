@@ -383,6 +383,105 @@ EventRange read_events_after(const std::filesystem::path& events, Sequence after
     return result;
 }
 
+// Sequential read with a byte-offset cursor. The subscribe replay reads the
+// log in batches with increasing `after`; without the cursor every batch
+// re-parses the file from the beginning, so a large session makes the replay
+// O(N^2) user CPU on the daemon's io thread. A cursor that matches `after`
+// resumes at the byte after the last returned record. If the offset is stale
+// (truncated/replaced log), the parse throws and the caller retries from zero.
+EventRange read_events_after_cached(const std::filesystem::path& events, Sequence after,
+                                    std::size_t limit, Sequence& cursor_after,
+                                    std::streamoff& cursor_offset, bool& cursor_valid) {
+    EventRange result;
+    if (limit == 0) {
+        return result;
+    }
+    std::ifstream stream{events, std::ios::binary};
+    if (!stream) {
+        return result;
+    }
+    const bool resume = cursor_valid && after == cursor_after && cursor_offset >= 0;
+    if (resume) {
+        stream.seekg(cursor_offset);
+        if (!stream) {
+            stream.clear();
+            stream.seekg(0);
+            cursor_valid = false;
+        }
+    } else {
+        stream.seekg(0);
+        cursor_valid = false;
+    }
+
+    const bool  terminated = has_newline_terminator(events);
+    const bool  unbounded  = limit >= kUnbounded;
+    std::string line;
+    Sequence    previous = cursor_valid ? after : 0;
+    while (std::getline(stream, line)) {
+        const bool at_eof = stream.eof();
+        if (line.empty()) {
+            if (at_eof && !terminated) {
+                break;
+            }
+            continue;
+        }
+        try {
+            const nlohmann::json parsed = nlohmann::json::parse(line);
+            if (!parsed.contains("seq") || !parsed.at("seq").is_number_integer()) {
+                throw CorruptionError("event record has no sequence in " + events.string());
+            }
+            EventRecord record;
+            record.seq   = parsed.at("seq").get<Sequence>();
+            record.event = parsed.get<Event>();
+            const std::string expected = events.parent_path().filename().string();
+            if (!expected.empty() && record.event.session_id.value != expected) {
+                throw CorruptionError("event session id does not match directory in " +
+                                      events.string());
+            }
+            if (record.seq <= previous) {
+                throw CorruptionError("event log is not ascending by Sequence");
+            }
+            previous = record.seq;
+            if (record.seq <= after) {
+                continue;
+            }
+            result.push_back(std::move(record));
+            cursor_after = result.back().seq;
+            const std::streamoff position = stream.tellg();
+            if (position >= 0) {
+                cursor_offset = position;
+            } else {
+                std::error_code size_error;
+                cursor_offset = static_cast<std::streamoff>(
+                    std::filesystem::file_size(events, size_error));
+            }
+            cursor_valid = true;
+            if (!unbounded && result.size() >= limit) {
+                break;
+            }
+        } catch (const nlohmann::json::exception& error) {
+            if (at_eof && !terminated) {
+                break;
+            }
+            throw CorruptionError("malformed event record in " + events.string() + ": " +
+                                  error.what());
+        }
+    }
+    if (!cursor_valid && result.empty()) {
+        // No accepted record: remember the end for this `after` so a repeat
+        // call at the same position does not rescan. A different `after` (or a
+        // write) still starts from zero.
+        std::error_code error;
+        const auto      size = std::filesystem::file_size(events, error);
+        if (!error) {
+            cursor_after  = after;
+            cursor_offset = static_cast<std::streamoff>(size);
+            cursor_valid  = true;
+        }
+    }
+    return result;
+}
+
 HeaderEnvelope read_envelope(const std::filesystem::path& header) {
     const std::optional<std::string> bytes = read_file(header);
     if (!bytes.has_value()) {
@@ -878,6 +977,11 @@ public:
         Sequence      next_sequence = 0;
         bool          next_known    = false;
         int           events_fd     = -1;
+        // Sequential `readAfter` cursor, used by the subscribe replay. Kept
+        // under `Impl::mutex` (all readAfter calls hold it).
+        Sequence       read_after  = 0;
+        std::streamoff read_offset = 0;
+        bool           read_valid  = false;
     };
     mutable std::map<std::string, CachedSession> cache;
 
@@ -919,7 +1023,7 @@ public:
         return envelope;
     }
 
-    [[nodiscard]] CachedSession& cached_session(const HeaderEnvelope& envelope) {
+    [[nodiscard]] CachedSession& cached_session(const HeaderEnvelope& envelope) const {
         auto [iterator, inserted] = cache.try_emplace(envelope.header.id.value);
         if (inserted || iterator->second.header.id.value.empty()) {
             iterator->second.header        = envelope.header;
@@ -994,8 +1098,19 @@ public:
             }
         }
         if (result.size() < limit) {
-            const EventRange own =
-                read_events_after(events_path_of(store_dir, id), after, limit - result.size());
+            CachedSession& cached = cached_session(*envelope);
+            EventRange own;
+            try {
+                own = read_events_after_cached(events_path_of(store_dir, id), after,
+                                               limit - result.size(), cached.read_after,
+                                               cached.read_offset, cached.read_valid);
+            } catch (const CorruptionError&) {
+                // Stale cursor (log replaced/truncated under us): retry once
+                // from the beginning and leave the cache invalid.
+                cached.read_valid = false;
+                own = read_events_after(events_path_of(store_dir, id), after,
+                                        limit - result.size());
+            }
             result.insert(result.end(), own.begin(), own.end());
         }
         stack.pop_back();

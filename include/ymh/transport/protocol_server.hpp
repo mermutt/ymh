@@ -21,6 +21,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -106,6 +107,13 @@ public:
     [[nodiscard]] bool isDropped(ClientId id) const;
     [[nodiscard]] bool isHandshaken(ClientId id) const;
 
+    // Additive: marshal `fn` back onto the owning io thread. The daemon wires
+    // this to `TransportServer::post`; when unset (unit tests), a replay runs
+    // to completion synchronously. The subscribe replay yields one batch per
+    // post so a large session cannot monopolize the io thread.
+    using PostFn = std::function<void(std::function<void()>)>;
+    void setPost(PostFn post) { post_ = std::move(post); }
+
     // D19.3: attached Interactive connections subscribed to `session`. Carries
     // the same single-thread contract as every other accessor: io thread only.
     [[nodiscard]] std::size_t sessionSubscriberCount(const SessionId& session) const;
@@ -174,6 +182,18 @@ private:
     void handle_method(Connection& conn, const Request& request, std::string_view method_name);
     void handle_subscribe(Connection& conn, const Request& request, bool replay_only);
 
+    // One in-flight subscribe catch-up. `handle_subscribe` sends the
+    // SubscribeResult immediately, then replays the log in `kReplayBatch`
+    // chunks, posting one continuation per chunk when a post hook is wired.
+    struct ReplayState {
+        ClientId      client;
+        std::uint64_t subscription = 0;
+        SessionId     session;
+        Sequence      after = 0;
+        bool          replay_only = false;
+    };
+    void advance_replay(std::shared_ptr<ReplayState> state);
+
     // 95-D2: the single fan-out predicate shared by `onPermissionRequest` and
     // `onPermissionResolved` (dropped? hello done? Interactive? subscribed?).
     [[nodiscard]] bool is_subscribed_interactive(const Connection& conn,
@@ -219,6 +239,7 @@ private:
 
     SubscribeObserver            subscribe_observer_;
     OwnerLivenessSink            owner_liveness_sink_;
+    PostFn                       post_;
     bool                         shutdown_notice_emitted_{false};
     std::atomic<std::size_t>     outstanding_total_{0};
     std::mutex                   drain_mutex_;
