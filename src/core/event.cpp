@@ -15,7 +15,7 @@ struct WireEntry {
     std::string_view name;
 };
 
-constexpr std::array<WireEntry, 34> kWireNames{{
+constexpr std::array<WireEntry, 35> kWireNames{{
     {SessionStarted, "session/start"},
     {SessionEnded, "session/end"},
     {TurnStarted, "turn/start"},
@@ -50,6 +50,7 @@ constexpr std::array<WireEntry, 34> kWireNames{{
     {ApprovalPolicyChanged, "approval/policy"},
     {PermissionPresetSelected, "permission/preset"},
     {McpServerStatusChanged, "mcp/server_status_changed"},
+    {Notification, "notification"},
 }};
 
 } // namespace

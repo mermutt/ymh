@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "ymh/config/config.hpp"
+#include "ymh/core/tty.hpp"
 
 namespace ymh::ui {
 namespace {
@@ -108,6 +109,8 @@ void TerminalLayer::leaveBracketedPaste() {
     (void)write_bracketed_paste(false, out_fd_);
     paste_ = false;
 }
+
+bool TerminalLayer::ringBell() noexcept { return write_bell(out_fd_); }
 
 // 66-D9: `was_active_` is the only re-arm gate, so subprocess hand-off on an
 // inactive (or null) layer emits nothing and does not arm the mode.

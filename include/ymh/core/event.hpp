@@ -85,6 +85,9 @@ enum class EventType : std::uint16_t {
     // Live-only (15 §4.7, AM-1): never in the durable SessionEventMap, never
     // appended to the session log. Delivered to global EventBus subscribers.
     McpServerStatusChanged,  // wire: mcp/server_status_changed
+    // Emitted by the `notify` tool (ToolContext::emit). The client that owns
+    // the terminal decides whether to ring the bell and show the message.
+    Notification,            // wire: notification
 };
 
 // CamelCase -> slash form. Total over the enum; returns an empty view for a

@@ -124,6 +124,10 @@ public:
     void leaveBracketedPaste();
     [[nodiscard]] bool bracketedPasteActive() const noexcept { return paste_; }
 
+    // Writes one BEL to `out_fd_` when it is a tty. Used by the UI on a live
+    // Notification event; never called from a tool (the daemon has no tty).
+    [[nodiscard]] bool ringBell() noexcept;
+
     [[nodiscard]] TerminalSize size() const;
     [[nodiscard]] TerminalCapabilities capabilities() const;
 

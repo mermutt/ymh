@@ -175,6 +175,8 @@ PermissionConfig to_permission_config(const Config& config) {
         master ? PolicyVerdict::Allow : parse_verdict(config.permissions.write, "write");
     const PolicyVerdict shell =
         master ? PolicyVerdict::Allow : parse_verdict(config.permissions.shell, "shell");
+    const PolicyVerdict notify =
+        master ? PolicyVerdict::Allow : parse_verdict(config.permissions.notify, "notify");
 
     add_rule(permissions, "read_file", read, "default.read_file");
     add_rule(permissions, "read_image", read, "default.read_image");
@@ -185,6 +187,7 @@ PermissionConfig to_permission_config(const Config& config) {
     add_rule(permissions, "multi_edit", write, "default.multi_edit");
     add_rule(permissions, "apply_patch", write, "default.apply_patch");
     add_rule(permissions, "shell", shell, "default.shell");
+    add_rule(permissions, "notify", notify, "default.notify");
 
     for (const McpServerSettings& server : config.mcp.servers) {
         if (!server.enabled || server.id.empty()) {

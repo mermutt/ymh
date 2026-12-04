@@ -29,6 +29,7 @@
 #include "ymh/cli/wiring.hpp"
 #include "ymh/core/event_bus.hpp"
 #include "ymh/core/logging.hpp"
+#include "ymh/core/tty.hpp"
 #include "ymh/permission/permission_broker.hpp"
 #include "ymh/session/events.hpp"
 #include "ymh/session/session_manager.hpp"
@@ -288,6 +289,18 @@ HeadlessResult run_headless(const HeadlessOptions& options) {
             }
             case EventType::TurnEnded: {
                 terminal = "turn/end";
+                break;
+            }
+            case EventType::Notification: {
+                try {
+                    const auto note = event.payload.get<payload::Notification>();
+                    if (!note.message.empty()) {
+                        out << "\nnotify: " << note.message << "\n";
+                        out.flush();
+                        (void)write_bell(STDOUT_FILENO);
+                    }
+                } catch (const std::exception&) {
+                }
                 break;
             }
             case EventType::GoalChange:

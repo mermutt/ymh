@@ -226,6 +226,10 @@ struct PermissionDefaults {
     std::string shell = "ask";
     std::string write = "ask";
     std::string read = "allow";
+    // A notification is attention-only: no filesystem, process, or network
+    // effect. Allowed by default so a watcher can ring the bell unattended;
+    // operators may still set "ask" or "deny".
+    std::string notify = "allow";
     // 46-D1: the master switch; `"allow"` upgrades every builtin/MCP rule and
     // the fallback verdict to Allow (never bypassing a hard deny or force_ask).
     std::string default_verdict = "ask";

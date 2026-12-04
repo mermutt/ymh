@@ -276,6 +276,7 @@ add_library(ymh_core STATIC
     src/core/event_bus.cpp
     src/core/retention.cpp
     src/core/fs.cpp
+    src/core/tty.cpp
 )
 add_library(ymh::core ALIAS ymh_core)
 

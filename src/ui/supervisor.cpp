@@ -41,6 +41,7 @@
 #include "ymh/cli/wiring.hpp"
 #include "ymh/llm/redaction.hpp"
 #include "ymh/registry/registry.hpp"
+#include "ymh/session/events.hpp"
 #include "ymh/session/session_persistence.hpp"
 #include "ymh/transport/protocol.hpp"
 #include "ymh/ui/command_registry.hpp"
@@ -1866,6 +1867,22 @@ private:
         if (cursor.has_value()) {
             if (SessionUiState* state = model_.session(envelope.session); state != nullptr) {
                 state->applied_through = cursor->value;
+            }
+        }
+        if (envelope.event.type == EventType::Notification) {
+            // A notification is presentation state, not conversation state:
+            // show the message globally and ring only for a live delivery
+            // (there is no durable Notification event, but a replay-flagged
+            // envelope must never ring).
+            try {
+                const auto note = envelope.event.payload.get<payload::Notification>();
+                if (!note.message.empty()) {
+                    push_notice(note.message);
+                }
+            } catch (const std::exception&) {
+            }
+            if (!replay && terminal_ != nullptr) {
+                (void)terminal_->ringBell();
             }
         }
         adapter_.onSessionEnvelope(workspace, envelope);

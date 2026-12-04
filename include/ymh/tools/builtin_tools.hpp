@@ -1,8 +1,9 @@
 #pragma once
 
 // Built-in v1 tools (07 §4.3): read_file, edit_file, multi_edit, apply_patch,
-// write_file, grep, glob, shell. Each is a plain `Tool`; factories return owned
-// instances so the daemon can register them without exposing concrete types.
+// write_file, grep, glob, shell, plus the attention-only `notify` bridge. Each
+// is a plain `Tool`; factories return owned instances so the daemon can register
+// them without exposing concrete types.
 
 #include <memory>
 #include <vector>
@@ -21,6 +22,7 @@ namespace ymh {
 [[nodiscard]] std::unique_ptr<Tool> make_grep_tool(ToolConfig config = {});
 [[nodiscard]] std::unique_ptr<Tool> make_glob_tool(ToolConfig config = {});
 [[nodiscard]] std::unique_ptr<Tool> make_shell_tool(ToolConfig config = {});
+[[nodiscard]] std::unique_ptr<Tool> make_notify_tool();
 
 // The §4.3 MVP set, in stable name order.
 [[nodiscard]] std::vector<std::unique_ptr<Tool>> make_builtin_tools(ToolConfig config = {});

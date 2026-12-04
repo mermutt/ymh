@@ -1,9 +1,10 @@
 #pragma once
 
-// Durable session event payloads and the `SessionEventMap` type<->payload map,
-// pinned by 01-session.md §4.4-§4.5. Payloads live in `namespace ymh::payload`
-// so a payload name never collides with the `EventType` enumerator of the same
-// name. Only durable events appear here; live events (00 §8.1) never do (I13).
+// Session event payloads and the `SessionEventMap` type<->payload map, pinned
+// by 01-session.md §4.4-§4.5. Payloads live in `namespace ymh::payload` so a
+// payload name never collides with the `EventType` enumerator of the same name.
+// Durable events appear in `SessionEventMap`; the live-only payloads
+// (`AssistantChunk`, `Notification`) carry `EventTraits` but never enter it (I13).
 
 #include <chrono>
 #include <cstddef>
@@ -112,6 +113,12 @@ struct AssistantChunk {
     std::size_t        index = 0;
     std::string        text;
     AssistantChunkKind kind = AssistantChunkKind::Text;
+};
+
+// Live-only: emitted by the `notify` tool via ToolContext::emit, never appended.
+// The terminal-owning client renders the message and may ring the bell.
+struct Notification {
+    std::string message;
 };
 
 struct AssistantMessage {
@@ -555,6 +562,10 @@ struct EventTraits<payload::AssistantChunk> {
     static constexpr EventType type = EventType::AssistantChunk;
 };
 template <>
+struct EventTraits<payload::Notification> {
+    static constexpr EventType type = EventType::Notification;
+};
+template <>
 struct EventTraits<payload::AssistantMessage> {
     static constexpr EventType type = EventType::AssistantMessage;
 };
@@ -687,6 +698,8 @@ void to_json(nlohmann::json& json, const UserMessage& value);
 void from_json(const nlohmann::json& json, UserMessage& value);
 void to_json(nlohmann::json& json, const AssistantChunk& value);
 void from_json(const nlohmann::json& json, AssistantChunk& value);
+void to_json(nlohmann::json& json, const Notification& value);
+void from_json(const nlohmann::json& json, Notification& value);
 void to_json(nlohmann::json& json, const AssistantMessage& value);
 void from_json(const nlohmann::json& json, AssistantMessage& value);
 void to_json(nlohmann::json& json, const AssistantAttempt& value);

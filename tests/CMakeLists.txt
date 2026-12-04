@@ -33,6 +33,7 @@ add_executable(ymh_file_store_tests
     new_session_dir_test.cpp
     permission_roots_test.cpp
     permission_broker_roots_test.cpp
+    notify_test.cpp
 )
 
 target_include_directories(ymh_file_store_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

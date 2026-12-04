@@ -521,7 +521,7 @@ void apply_workspace(Config& config, const Json& table, const std::filesystem::p
 void apply_permissions(Config& config, const Json& table, const std::filesystem::path& source,
                        bool global_layer) {
     reject_unknown(table, "permissions",
-                   {"shell", "write", "read", "default", "rules", "presets",
+                   {"shell", "write", "read", "notify", "default", "rules", "presets",
                     "default_preset", "timeout_ms"},
                    source);
     // 52-D15 / 90-D18: the whole permission table is a deployment-level
@@ -536,6 +536,8 @@ void apply_permissions(Config& config, const Json& table, const std::filesystem:
         read_string(table, "write", "permissions", config.permissions.write, source);
     config.permissions.read =
         read_string(table, "read", "permissions", config.permissions.read, source);
+    config.permissions.notify =
+        read_string(table, "notify", "permissions", config.permissions.notify, source);
     config.permissions.default_verdict = read_string(
         table, "default", "permissions", config.permissions.default_verdict, source);
     // 114-D1: 0 disables the permission-question deadline (wait for the human).
@@ -1662,7 +1664,8 @@ constexpr std::string_view kDefaultConfigJsonc =
   "permissions": {
     "shell": "ask",              // "allow" | "ask" | "deny"
     "write": "ask",
-    "read": "allow"              // set "ask" to make outside reads ask too
+    "read": "allow",             // set "ask" to make outside reads ask too
+    "notify": "allow"            // attention-only tool; "ask" | "deny" to gate it
     // Optional path-scoped in-workspace auto-approval. `path` is a
     // root-relative glob; it matches path tools and, with exactly "**",
     // in-root shell/terminal. Protected `.ymh/**`/`.git/**` are always denied.

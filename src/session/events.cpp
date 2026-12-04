@@ -411,6 +411,14 @@ void from_json(const nlohmann::json& json, AssistantChunk& value) {
     value.kind    = parse_chunk_kind(json.at("kind").get<std::string>());
 }
 
+void to_json(nlohmann::json& json, const Notification& value) {
+    json = nlohmann::json{{"message", value.message}};
+}
+
+void from_json(const nlohmann::json& json, Notification& value) {
+    value.message = json.at("message").get<std::string>();
+}
+
 void to_json(nlohmann::json& json, const AssistantMessage& value) {
     json = nlohmann::json{{"id", value.id}, {"content", value.content}};
     if (value.usage.has_value()) {

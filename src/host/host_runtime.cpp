@@ -394,7 +394,8 @@ void HostRuntime::startForwarding() {
             }
             return;
         }
-        if (event.type != EventType::AssistantChunk) {
+        if (event.type != EventType::AssistantChunk &&
+            event.type != EventType::Notification) {
             return;
         }
         if (live_forwarder_) {

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "ymh/agent/prompt_images.hpp"
+#include "ymh/core/text.hpp"
 #include "ymh/execution/deadline.hpp"
 #include "ymh/execution/path_safety.hpp"
 #include "ymh/execution/resource_governor.hpp"
@@ -32,6 +33,47 @@ nlohmann::json object_schema(nlohmann::json properties, nlohmann::json required)
                           {"properties", std::move(properties)},
                           {"required", std::move(required)},
                           {"additionalProperties", false}};
+}
+
+// A notification is one line of attention text, not a transcript. Keep control
+// characters out of the client renderer and never cut a UTF-8 sequence.
+constexpr std::size_t kMaxNotificationBytes = 200;
+
+std::string normalize_notification_message(std::string_view raw) {
+    const std::string sanitized = sanitize_utf8(raw);
+    std::string       out;
+    out.reserve(sanitized.size());
+    bool pending_space = false;
+    for (const char c : sanitized) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte < 0x20U || byte == 0x7FU) {
+            if (!out.empty() && out.back() != ' ') {
+                pending_space = true;
+            }
+            continue;
+        }
+        if (pending_space) {
+            if (c == ' ') {
+                continue;
+            }
+            out.push_back(' ');
+            pending_space = false;
+        }
+        out.push_back(c);
+    }
+    const std::string_view trimmed = trim_unicode_whitespace(out);
+    std::string            result{trimmed};
+    if (result.size() <= kMaxNotificationBytes) {
+        return result;
+    }
+    std::size_t cut = kMaxNotificationBytes;
+    while (cut > 0 && cut < result.size() &&
+           (static_cast<unsigned char>(result[cut]) & 0xC0U) == 0x80U) {
+        --cut;
+    }
+    result.resize(cut);
+    result += "...";
+    return result;
 }
 
 std::filesystem::path resolve_required_path(const ToolContext& context,
@@ -891,6 +933,50 @@ public:
     }
 };
 
+class NotifyTool final : public Tool {
+public:
+    ToolSchema schema() const override {
+        return ToolSchema{
+            ToolName{"notify"},
+            ToolVersion{1, 0},
+            "Request the user's attention with a short message. Use it when a long-running task "
+            "needs the user or a watcher finds something new. The client may ring the terminal "
+            "bell and show the message; this tool grants no permissions and changes no files.",
+            object_schema(nlohmann::json{{"message", string_type()}},
+                          nlohmann::json::array({"message"})),
+            false,
+            ToolConcurrencyMode::ParallelSafe};
+    }
+
+    Task<ToolResult> execute(const ToolContext& context,
+                             const ToolArguments& arguments) override {
+        if (!arguments.value.contains("message") ||
+            !arguments.value.at("message").is_string()) {
+            throw ToolError{ToolErrorCode::InvalidArguments, "message must be a string"};
+        }
+        std::string message =
+            normalize_notification_message(arguments.value.at("message").get<std::string>());
+        if (message.empty()) {
+            throw ToolError{ToolErrorCode::InvalidArguments, "message must not be empty"};
+        }
+
+        Event event;
+        event.id         = make_event_id();
+        event.session_id = context.sessionId();
+        event.timestamp  = std::chrono::system_clock::now();
+        event.type       = EventType::Notification;
+        event.payload    = payload::Notification{std::move(message)};
+        context.emit(std::move(event));
+
+        ToolResult result;
+        result.id      = context.callId();
+        result.name    = "notify";
+        result.outcome = payload::ToolOutcome::Ok;
+        result.output  = "notification sent to the user";
+        return Task<ToolResult>{std::move(result)};
+    }
+};
+
 class EditFileTool final : public Tool {
 public:
     explicit EditFileTool(ToolConfig config) : config_(config) {}
@@ -1530,6 +1616,8 @@ std::unique_ptr<Tool> make_shell_tool(ToolConfig config) {
     return std::make_unique<ShellTool>(config);
 }
 
+std::unique_ptr<Tool> make_notify_tool() { return std::make_unique<NotifyTool>(); }
+
 std::vector<std::unique_ptr<Tool>> make_builtin_tools(ToolConfig config) {
     std::vector<std::unique_ptr<Tool>> tools;
     tools.push_back(make_apply_patch_tool(config));
@@ -1539,6 +1627,7 @@ std::vector<std::unique_ptr<Tool>> make_builtin_tools(ToolConfig config) {
     tools.push_back(make_glob_tool(config));
     tools.push_back(make_grep_tool(config));
     tools.push_back(make_multi_edit_tool(config));
+    tools.push_back(make_notify_tool());
     tools.push_back(make_read_file_tool(config));
     tools.push_back(make_read_image_tool(config));
     tools.push_back(make_shell_tool(config));

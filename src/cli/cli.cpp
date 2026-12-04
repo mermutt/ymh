@@ -49,6 +49,7 @@
 #include "ymh/core/event.hpp"
 #include "ymh/core/fs.hpp"
 #include "ymh/core/logging.hpp"
+#include "ymh/core/tty.hpp"
 #include "ymh/core/version.hpp"
 #include "ymh/execution/confinement.hpp"
 #include "ymh/execution/config.hpp"
@@ -68,10 +69,24 @@ namespace ymh {
 namespace {
 
 StreamDisposition handle_session_event(const Event& event, std::ostream& out, std::ostream& err,
-                                       AssistantStreamPrinter* printer) {
+                                       AssistantStreamPrinter* printer, bool live) {
     AssistantStreamPrinter  local;
     AssistantStreamPrinter& sink = printer != nullptr ? *printer : local;
     if (sink.feed(event, out, err, false).handled) {
+        return StreamDisposition::Continue;
+    }
+    if (event.type == EventType::Notification) {
+        try {
+            const auto note = event.payload.get<payload::Notification>();
+            if (!note.message.empty()) {
+                out << "\nnotify: " << note.message << "\n";
+                out.flush();
+                if (live) {
+                    (void)write_bell(STDOUT_FILENO);
+                }
+            }
+        } catch (const std::exception&) {
+        }
         return StreamDisposition::Continue;
     }
     if (event.type == EventType::TurnFailed) {
@@ -93,7 +108,7 @@ StreamDisposition handle_stream_notification(const protocol::StreamNotification&
     if (stream.envelope.event_skipped) {
         return StreamDisposition::Skipped;
     }
-    return handle_session_event(stream.envelope.event, out, err, printer);
+    return handle_session_event(stream.envelope.event, out, err, printer, !stream.replay);
 }
 
 StreamDisposition handle_live_notification(const protocol::LiveNotification& live,
@@ -102,7 +117,7 @@ StreamDisposition handle_live_notification(const protocol::LiveNotification& liv
     if (live.envelope.event_skipped) {
         return StreamDisposition::Skipped;
     }
-    return handle_session_event(live.envelope.event, out, err, printer);
+    return handle_session_event(live.envelope.event, out, err, printer, true);
 }
 
 namespace {

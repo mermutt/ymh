@@ -507,6 +507,7 @@ std::vector<Message> deriveMessages([[maybe_unused]] const SessionHeader& header
             case EventType::CommandDone:
             case EventType::JobChanged:
             case EventType::McpServerStatusChanged:
+            case EventType::Notification:
             case EventType::ContextPrune:
                 break;
             case EventType::TurnStarted: {
