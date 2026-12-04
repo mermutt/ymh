@@ -45,6 +45,22 @@ You are a **Coverage Improvement Specialist** for the Louvre/Nik project.
 Iteratively raise the coverage of an existing golden-file test suite.
 )";
 
+// Claude Code command-style skills add `argument-hint`. ymh has no argument
+// substitution for skills, but the hint must not turn into a load warning.
+const char* kClaudeCreateUtSkill = R"(---
+name: create_ut
+description: |
+  Create a new golden-file unit test for a Nike module, build and run it until it passes,
+  report its code coverage, then hand off to improve_ut to push toward 100% coverage.
+  Use when asked to add a unit test for a module name or directory
+  (e.g. "create a UT for tagm", "add a unit test for hil/tagm", "create_ut").
+argument-hint: "<module name or source directory>"
+allowed-tools: Read, Write, Edit, Bash, Grep, Glob
+---
+
+Create a golden-file unit test using the module argument.
+)";
+
 TEST(SkillFrontmatter, AcceptsBareOpenCodeHeaderWithUnderscoreName) {
     const ymh::FrontmatterResult parsed =
         ymh::parse_skill_file(kOpenCodeStyleSkill, "improve_ut", kMaxFrontmatter, kMaxDescription);
@@ -185,6 +201,19 @@ Diagnose a simulation hang.
     EXPECT_NE(parsed.body.find("Diagnose a simulation hang."), std::string::npos);
 }
 
+TEST(SkillFrontmatter, AcceptsClaudeArgumentHintWithoutWarning) {
+    const ymh::FrontmatterResult parsed =
+        ymh::parse_skill_file(kClaudeCreateUtSkill, "create_ut", kMaxFrontmatter, 2048);
+
+    ASSERT_TRUE(parsed.error.empty()) << parsed.error;
+    EXPECT_TRUE(parsed.warnings.empty());
+    EXPECT_NE(parsed.meta.description.find("golden-file unit test"), std::string::npos);
+    ASSERT_EQ(parsed.meta.allowed_tools.size(), 6U);
+    EXPECT_EQ(parsed.meta.allowed_tools[0], "Read");
+    EXPECT_EQ(parsed.meta.allowed_tools[5], "Glob");
+    EXPECT_NE(parsed.body.find("module argument"), std::string::npos);
+}
+
 TEST(SkillFrontmatter, LongKoreanBlockFitsExtendedFrontmatterBudget) {
     std::string description;
     for (int index = 0; index < 1600; ++index) {
@@ -304,6 +333,26 @@ Body
     EXPECT_EQ(skill->meta.description,
               "Nike 프로젝트에 준비된 skill / subagent 전체 목록과 각 항목의 용도를 정리한다.");
     EXPECT_EQ(skill->source, ymh::SkillSource::Claude);
+}
+
+TEST(SkillDiscovery, ClaudeSkillWithArgumentHintLoadsWithoutWarning) {
+    TempWorkspace workspace;
+    write_file(workspace.root / ".claude" / "skills" / "create_ut" / "SKILL.md",
+               kClaudeCreateUtSkill);
+
+    LocalEnvironment environment{workspace.root};
+    NullLogger       logger;
+    SkillCatalogConfig config;
+    config.workspace_trusted = true;
+
+    SkillCatalog catalog{config, environment, ymh::workspace_skill_roots(workspace.root), logger};
+    catalog.discover();
+
+    const ymh::Skill* skill = catalog.find("create_ut");
+    ASSERT_NE(skill, nullptr);
+    EXPECT_TRUE(catalog.warnings().empty());
+    EXPECT_EQ(skill->source, ymh::SkillSource::Claude);
+    EXPECT_NE(skill->meta.description.find("golden-file unit test"), std::string::npos);
 }
 
 TEST(SkillDiscovery, UntrustedWorkspaceNeedsTheExposeFlag) {

@@ -89,7 +89,11 @@ bool is_ignored_compat_key(std::string_view key) {
     static constexpr std::string_view kIgnored[] = {
         "metadata", "compatibility", "disable-model-invocation", "agent",
         "mode",     "temperature",   "top_p",           "top-p",
-        "top_k",    "reasoning-effort"};
+        "top_k",    "reasoning-effort",
+        // Claude Code command-style skills use `argument-hint` to describe the
+        // slash-command argument. ymh's `skill` tool takes only a name, so the
+        // hint is cosmetic, but the skill must still load without a warning.
+        "argument-hint"};
     return std::find(std::begin(kIgnored), std::end(kIgnored), key) !=
            std::end(kIgnored);
 }
