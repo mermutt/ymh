@@ -46,6 +46,8 @@ TEST(RuntimeGuardGuidance, RuntimeContextExplainsNestedMetadata) {
 TEST(RuntimeGuardGuidance, ProtectedPathDenialTellsModelWhatToUse) {
     const std::string detail = ymh::denial_detail("permission:protected-path");
     EXPECT_NE(detail.find("protected path"), std::string::npos);
+    EXPECT_NE(detail.find("`.git` metadata"), std::string::npos);
+    EXPECT_NE(detail.find("cat .git/"), std::string::npos);
     EXPECT_NE(detail.find("ymh list"), std::string::npos);
 
     const std::string text = ymh::denial_text("shell", "permission:protected-path");

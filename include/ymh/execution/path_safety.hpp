@@ -28,4 +28,14 @@ namespace ymh {
     const std::filesystem::path& canonical_root,
     const std::filesystem::path& candidate);
 
+// 113-D2 extended to the file tools: a concrete file below a `.git` directory
+// that is routine read-only metadata (HEAD-like files, refs/**, logs/**,
+// rebase-merge/**, rebase-apply/**, sequencer/**, info/**, packed-refs, index,
+// and commit-message files). Config, hooks, credentials, object/module storage,
+// and every write stay protected. Lexical, like `path_is_protected`; callers
+// that need symlink safety canonicalize first.
+[[nodiscard]] bool path_is_readable_git_metadata(
+    const std::filesystem::path& canonical_root,
+    const std::filesystem::path& candidate);
+
 } // namespace ymh

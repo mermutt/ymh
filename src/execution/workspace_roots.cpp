@@ -102,6 +102,18 @@ bool path_is_protected_in_roots(const std::vector<std::filesystem::path>& roots,
     return false;
 }
 
+bool path_is_readable_git_metadata_in_roots(
+    const std::vector<std::filesystem::path>& roots,
+    const std::filesystem::path&              candidate) {
+    for (const std::filesystem::path& root : roots) {
+        if (path_is_under_root(root, candidate) &&
+            path_is_readable_git_metadata(root, candidate)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::expected<std::filesystem::path, std::string> validate_workspace_root(
     const std::filesystem::path&              candidate,
     const std::filesystem::path&              primary,

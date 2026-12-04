@@ -45,6 +45,12 @@ namespace ymh {
     const std::vector<std::filesystem::path>& roots,
     const std::filesystem::path&              candidate);
 
+// True when `candidate` is under any root and is safe read-only `.git`
+// metadata for that root (see `path_is_readable_git_metadata`).
+[[nodiscard]] bool path_is_readable_git_metadata_in_roots(
+    const std::vector<std::filesystem::path>& roots,
+    const std::filesystem::path&              candidate);
+
 // Validate one additional root: must resolve to an existing directory, must be
 // absolute (relative paths resolve against `primary`), must not be `/` or a
 // system/home directory, must not be an ancestor of `primary` or of an existing

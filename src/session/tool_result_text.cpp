@@ -42,9 +42,12 @@ std::string denial_detail(std::string_view reason) {
     }
     if (reason == "rule") return "denied by a permission rule";
     if (reason == "permission:protected-path") {
-        return "protected path (`.ymh` is internal: use `ymh list`, `ymh show`, "
-               "`ymh replay`, `ymh doctor`, or `ymh workspace log` for session and "
-               "daemon state)";
+        return "protected path (`.git` metadata is read-only via `git status`, "
+               "`git log`, `git show`, `git diff`, `git config --get <key>`, or a "
+               "plain shell `cat .git/...`; `.git/config*`, hooks, credentials, "
+               "and writes stay blocked. `.ymh` is internal: use `ymh list`, "
+               "`ymh show`, `ymh replay`, `ymh doctor`, or `ymh workspace log` "
+               "for session and daemon state)";
     }
     return bounded_ascii(reason, kMaxDenialReasonBytes);
 }

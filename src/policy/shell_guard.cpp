@@ -638,12 +638,19 @@ Scan scan(std::string_view text) {
     return out;
 }
 
-std::vector<std::string> collect_substitutions(std::string_view text) {
-    std::vector<std::string> out;
-    const std::size_t        n = text.size();
-    std::size_t              i = 0;
-    bool                     single   = false;
-    bool                     double_q = false;
+struct SubstitutionSpan {
+    std::size_t begin       = 0;
+    std::size_t end         = 0;
+    std::size_t inner_begin = 0;
+    std::size_t inner_end   = 0;
+};
+
+std::vector<SubstitutionSpan> substitution_spans(std::string_view text) {
+    std::vector<SubstitutionSpan> out;
+    const std::size_t             n = text.size();
+    std::size_t                   i = 0;
+    bool                          single   = false;
+    bool                          double_q = false;
 
     while (i < n) {
         const char c = text[i];
@@ -720,7 +727,7 @@ std::vector<std::string> collect_substitutions(std::string_view text) {
                 }
             }
             const std::size_t inner_end = depth == 0 ? j - 1 : n;
-            out.emplace_back(text.substr(i + 2, inner_end - (i + 2)));
+            out.push_back(SubstitutionSpan{i, j, i + 2, inner_end});
             i = j;
             continue;
         }
@@ -733,11 +740,31 @@ std::vector<std::string> collect_substitutions(std::string_view text) {
                     ++j;
                 }
             }
-            out.emplace_back(text.substr(i + 1, j - (i + 1)));
+            out.push_back(SubstitutionSpan{i, j < n ? j + 1 : n, i + 1, j});
             i = j < n ? j + 1 : n;
             continue;
         }
         ++i;
+    }
+    return out;
+}
+
+std::vector<std::string> collect_substitutions(std::string_view text) {
+    std::vector<std::string> out;
+    for (const SubstitutionSpan& span : substitution_spans(text)) {
+        out.emplace_back(text.substr(span.inner_begin, span.inner_end - span.inner_begin));
+    }
+    return out;
+}
+
+// A read-only command cannot execute a `.git` path it merely prints. The
+// nested substitution is classified separately, so hide its bytes from the
+// outer path scan instead of re-reading the inner `.git/...` as an operand.
+std::string blank_substitutions(std::string_view text) {
+    std::string out{text};
+    for (const SubstitutionSpan& span : substitution_spans(text)) {
+        std::fill(out.begin() + static_cast<std::ptrdiff_t>(span.begin),
+                  out.begin() + static_cast<std::ptrdiff_t>(span.end), 'x');
     }
     return out;
 }
@@ -1897,6 +1924,10 @@ void note_scope(ScopeResult& result, ShellTargetScope scope) {
     }
 }
 
+ScopeResult scope_impl(std::string_view text, const RootSet& roots,
+                       const std::filesystem::path& cwd, bool kernel_confinement,
+                       bool relaxed_sed, const std::filesystem::path& tmp_root);
+
 bool scan_token_protected(const std::string& token_text, const RootSet& roots,
                           const std::filesystem::path& cwd, bool allow_ymh_read) {
     const auto blocked = [&](std::string_view text) {
@@ -2124,7 +2155,9 @@ std::vector<std::size_t> sed_program_tokens(const std::vector<Token>& toks,
                                             std::size_t b, std::size_t e);
 
 bool scan_protected_tokens(const std::vector<Token>& toks, const RootSet& roots,
-                           const std::filesystem::path& cwd) {
+                           const std::filesystem::path& cwd, bool kernel_confinement,
+                           const std::filesystem::path& tmp_root, bool relaxed_sed,
+                           int depth = 0) {
     std::size_t i = 0;
     const std::size_t n = toks.size();
     while (i < n) {
@@ -2208,7 +2241,44 @@ bool scan_protected_tokens(const std::vector<Token>& toks, const RootSet& roots,
                 grep_globs.end()) {
                 continue;
             }
-            if (scan_token_protected(toks[k].text, roots, cwd, read_only)) {
+            // The nested command is classified on its own. In a read-only
+            // command the substitution result is data, so do not rescan the
+            // inner `.git/...` text as an outer operand. The substitution body
+            // still gets its own protected-path scan; otherwise blanking the
+            // text would let `echo "$(cat .git/config)"` through.
+            std::string scan_text = toks[k].text;
+            if (read_only) {
+                for (const SubstitutionSpan& span : substitution_spans(scan_text)) {
+                    const std::string inner = scan_text.substr(
+                        span.inner_begin, span.inner_end - span.inner_begin);
+                    if (inner.empty()) {
+                        continue;
+                    }
+                    if (depth >= kMaxDepth) {
+                        // Stop unbounded recursion without letting a deep
+                        // substitution hide a protected target.
+                        return true;
+                    }
+                    // `scope_impl` catches hard-protected git subcommands
+                    // (`git clean`, config writes, submodule/remote mutation)
+                    // and approvable metadata writes (`branch -D`, checkout -b)
+                    // that a read-only outer command would otherwise launder.
+                    const ScopeResult inner_scope =
+                        scope_impl(inner, roots, cwd, kernel_confinement, relaxed_sed,
+                                   tmp_root);
+                    if (inner_scope.protected_target || inner_scope.metadata_write) {
+                        return true;
+                    }
+                    const Scan inner_scan = scan(inner);
+                    if (scan_protected_tokens(inner_scan.tokens, roots, cwd,
+                                              kernel_confinement, tmp_root, relaxed_sed,
+                                              depth + 1)) {
+                        return true;
+                    }
+                }
+                scan_text = blank_substitutions(scan_text);
+            }
+            if (scan_token_protected(scan_text, roots, cwd, read_only)) {
                 return true;
             }
         }
@@ -2296,6 +2366,43 @@ bool git_read_only_invocation(std::string_view sub,
         return first_is("list");
     }
     return false;
+}
+
+// `git config <key>` and `git config --local <key>` only read a value. The
+// config subcommand stays hard-protected when it can write: two positionals
+// (key value) or any explicit mutation flag. `--get*`/`--list` are handled by
+// the caller before this helper.
+bool git_config_read_only(const std::vector<std::string>& args) {
+    static constexpr std::string_view kWriteFlags[] = {
+        "--add", "--unset", "--unset-all", "--replace-all", "--rename-section",
+        "--remove-section", "--edit", "-e"};
+    for (std::string_view flag : kWriteFlags) {
+        if (std::find(args.begin(), args.end(), flag) != args.end()) {
+            return false;
+        }
+    }
+    std::size_t positionals = 0;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string& value = args[i];
+        if (value.empty()) {
+            continue;
+        }
+        if (value == "--file" || value == "-f" || value == "--type" || value == "-t" ||
+            value == "--default" || value == "--comment" || value == "--blob") {
+            ++i;   // option operand, not a config key
+            continue;
+        }
+        if (value.starts_with("--file=") || value.starts_with("--type=") ||
+            value.starts_with("--default=") || value.starts_with("--comment=") ||
+            value.starts_with("--blob=")) {
+            continue;
+        }
+        if (value.front() == '-') {
+            continue;
+        }
+        ++positionals;
+    }
+    return positionals == 1;
 }
 
 GitScope classify_git_subcommand(const std::vector<Token>& toks, std::size_t cw,
@@ -2432,11 +2539,15 @@ GitScope classify_git_subcommand(const std::vector<Token>& toks, std::size_t cw,
 
     if (sub == "config") {
         if (any_arg("--get") || any_arg("--get-all") || any_arg("--get-regexp") ||
-            any_arg("--list")) {
+            any_arg("--get-color") || any_arg("--get-colorbool") ||
+            any_arg("--get-urlmatch") || any_arg("--list") || any_arg("-l")) {
             return out;
         }
         if (any_arg("--global") || any_arg("--system")) {
             out.scope = ShellTargetScope::Outside;
+            return out;
+        }
+        if (git_config_read_only(args)) {
             return out;
         }
         out.hard_protected = true;
@@ -4236,7 +4347,8 @@ ShellClassification classify_shell_command_with_scope(
         scope_impl(analysis, roots, effective, kernel_confinement, relaxed_sed,
                    canonical_tmp_root);
     bool protected_target = scope.protected_target;
-    if (scan_protected_tokens(scanned.tokens, roots, effective)) {
+    if (scan_protected_tokens(scanned.tokens, roots, effective, kernel_confinement,
+                              canonical_tmp_root, relaxed_sed)) {
         protected_target = true;
     }
     const TempInfo temp = temp_pass(analysis, roots, effective, canonical_tmp_root);
@@ -4390,7 +4502,9 @@ ShellClassification classify_shell_request(
                        request.tool == "shell", canonical_tmp_root);
         bool protected_target = scope.protected_target || cwd_protected;
         const Scan scanned = scan(analysis);
-        if (scan_protected_tokens(scanned.tokens, roots, effective)) {
+        if (scan_protected_tokens(scanned.tokens, roots, effective,
+                                  request.kernel_confinement, canonical_tmp_root,
+                                  request.tool == "shell")) {
             protected_target = true;
         }
         const TempInfo temp = temp_pass(analysis, roots, effective, canonical_tmp_root);

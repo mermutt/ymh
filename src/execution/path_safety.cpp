@@ -1,9 +1,54 @@
 #include "ymh/execution/path_safety.hpp"
 
+#include <algorithm>
+#include <array>
 #include <string>
+#include <string_view>
 #include <system_error>
+#include <vector>
 
 namespace ymh {
+namespace {
+
+bool metadata_file_name(std::string_view name) {
+    static constexpr std::array<std::string_view, 23> kFiles = {
+        "HEAD",             "ORIG_HEAD",        "FETCH_HEAD",     "MERGE_HEAD",
+        "CHERRY_PICK_HEAD", "REVERT_HEAD",      "REBASE_HEAD",    "BISECT_HEAD",
+        "AUTO_MERGE",       "NOTES_MERGE_HEAD", "packed-refs",    "index",
+        "shallow",          "description",      "COMMIT_EDITMSG", "MERGE_MSG",
+        "SQUASH_MSG",       "TAG_EDITMSG",      "NOTES_EDITMSG",  "NOTES_MERGE_MSG",
+        "commondir",        "gitdir",           "locked"};
+    return std::any_of(std::begin(kFiles), std::end(kFiles),
+                       [&](std::string_view candidate) { return name == candidate; });
+}
+
+bool metadata_directory(std::string_view name) {
+    static constexpr std::array<std::string_view, 7> kDirectories = {
+        "refs", "logs", "rebase-merge", "rebase-apply", "sequencer", "info", "worktrees"};
+    return std::any_of(std::begin(kDirectories), std::end(kDirectories),
+                       [&](std::string_view candidate) { return name == candidate; });
+}
+
+bool readable_git_tail(const std::vector<std::string>& tail) {
+    if (tail.empty()) {
+        return false;
+    }
+    if (tail.size() == 1) {
+        return metadata_file_name(tail.front());
+    }
+    if (!metadata_directory(tail.front())) {
+        return false;
+    }
+    if (tail.front() != "worktrees") {
+        return true;
+    }
+    // A linked worktree's private metadata: only the leaf files that carry the
+    // worktree's HEAD/index/link, never its config.worktree.
+    return tail.size() == 3 && metadata_file_name(tail.back()) &&
+           tail.back() != "config.worktree";
+}
+
+} // namespace
 
 const std::filesystem::path& canonical_tmp_root() {
     static const std::filesystem::path root = [] {
@@ -76,6 +121,38 @@ bool path_is_protected(const std::filesystem::path& canonical_root,
         first = false;
     }
     return false;
+}
+
+bool path_is_readable_git_metadata(const std::filesystem::path& canonical_root,
+                                   const std::filesystem::path& candidate) {
+    const std::filesystem::path root = canonical_root.lexically_normal();
+    const std::filesystem::path target = candidate.lexically_normal();
+    if (!root.is_absolute() || !target.is_absolute()) {
+        return false;
+    }
+    const std::filesystem::path relative = target.lexically_relative(root);
+    if (relative.empty() || relative.is_absolute()) {
+        return false;
+    }
+    bool                     inside_git = false;
+    std::vector<std::string> tail;
+    for (const std::filesystem::path& component : relative) {
+        const std::string name = component.string();
+        if (name.empty() || name == ".") {
+            continue;
+        }
+        if (name == "..") {
+            return false;
+        }
+        if (!inside_git) {
+            if (name == ".git") {
+                inside_git = true;
+            }
+            continue;
+        }
+        tail.push_back(name);
+    }
+    return inside_git && readable_git_tail(tail);
 }
 
 } // namespace ymh

@@ -52,10 +52,17 @@ std::filesystem::path safety_path(const std::filesystem::path& path) {
 }
 
 void reject_protected_path(const ToolContext& context,
-                           const std::filesystem::path& path) {
-    if (path_is_protected_in_roots(context.execution().roots(), safety_path(path))) {
-        throw ToolError{ToolErrorCode::PathEscape, "protected path"};
+                           const std::filesystem::path& path,
+                           bool allow_git_metadata = false) {
+    const std::filesystem::path checked = safety_path(path);
+    const std::vector<std::filesystem::path> roots = context.execution().roots();
+    if (!path_is_protected_in_roots(roots, checked)) {
+        return;
     }
+    if (allow_git_metadata && path_is_readable_git_metadata_in_roots(roots, checked)) {
+        return;
+    }
+    throw ToolError{ToolErrorCode::PathEscape, "protected path"};
 }
 
 std::filesystem::path resolve_optional_base(const ToolContext& context,
@@ -762,7 +769,7 @@ public:
     Task<ToolResult> execute(const ToolContext& context,
                              const ToolArguments& arguments) override {
         const std::filesystem::path path = resolve_required_path(context, arguments);
-        reject_protected_path(context, path);
+        reject_protected_path(context, path, /*allow_git_metadata=*/true);
         const FileData data = context.execution().fs().read(path).get();
 
         ToolResult result;

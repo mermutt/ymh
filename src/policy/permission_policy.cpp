@@ -529,8 +529,15 @@ PolicyVerdict RulePermissionPolicy::evaluate(const PermissionRequest& request,
     // `.ymh` path, are a hard deny after the 89 guard, ReadOnly, and force_ask,
     // and before the rule fold and every grant. The shell guard already reports
     // read-only reads of known `.ymh` user-content tiers as not protected.
+    // 113-D2 for the file tools: `read_file` is read-only and cannot execute
+    // `.git` content, so routine metadata (rebase state, HEAD, refs, logs,
+    // index) is approvable exactly like the shell `cat` form. Config, hooks,
+    // credentials, object/module storage, and every write stay hard-denied.
     const std::vector<std::filesystem::path> roots = request_roots(request);
-    if (request.path.has_value() &&
+    const bool readable_git_metadata =
+        request.tool == "read_file" && request.path.has_value() &&
+        path_is_readable_git_metadata_in_roots(roots, *request.path);
+    if (request.path.has_value() && !readable_git_metadata &&
         path_is_protected_in_roots(roots, *request.path)) {
         if (reason != nullptr) {
             *reason = "permission:protected-path";
@@ -671,9 +678,14 @@ PolicyRule RulePermissionPolicy::remember(const PermissionRequest& request,
         return {};
     }
 
-    // 90-D7/90-D9: protected targets can never create a grant.
-    if (request.path.has_value() &&
-        path_is_protected_in_roots(request_roots(request), *request.path)) {
+    // 90-D7/90-D9: protected targets can never create a grant. Safe read-only
+    // `.git` metadata is the exception for `read_file`, matching `evaluate`.
+    const std::vector<std::filesystem::path> roots = request_roots(request);
+    const bool readable_git_metadata =
+        request.tool == "read_file" && request.path.has_value() &&
+        path_is_readable_git_metadata_in_roots(roots, *request.path);
+    if (request.path.has_value() && !readable_git_metadata &&
+        path_is_protected_in_roots(roots, *request.path)) {
         return {};
     }
 

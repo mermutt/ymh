@@ -306,4 +306,69 @@ TEST(ShellGuard, RepositorySearchWithDotGitExcludeIsAllowed) {
     EXPECT_FALSE(critical_for(workspace.root, command).critical);
 }
 
+// The substitution's inner command is classified separately. A read-only
+// outer command must not re-scan the inner `.git/...` text as a path operand;
+// the plain `cat .git/rebase-merge/...` form has been allowed since 113-D2.
+TEST(ShellGuard, QuotedGitMetadataSubstitutionIsAllowed) {
+    TempWorkspace workspace;
+    const std::string command =
+        "cd " + workspace.root.string() +
+        " && echo \"=== head: $(cat .git/rebase-merge/head-name) ===\""
+        " && echo \"=== onto: $(cat .git/rebase-merge/onto) ===\"";
+    EXPECT_FALSE(classify(workspace.root, command).path_protected);
+    EXPECT_EQ(evaluate_shell(workspace.root, command), PolicyVerdict::Allow);
+}
+
+TEST(ShellGuard, QuotedGitConfigSubstitutionStaysDenied) {
+    TempWorkspace workspace;
+    const std::string command = "echo \"$(cat .git/config)\"";
+    EXPECT_TRUE(classify(workspace.root, command).path_protected);
+    EXPECT_EQ(evaluate_shell(workspace.root, command), PolicyVerdict::Deny);
+}
+
+TEST(ShellGuard, QuotedGitHookSubstitutionStaysDenied) {
+    TempWorkspace workspace;
+    const std::string command = "echo \"$(cat .git/hooks/pre-commit)\"";
+    EXPECT_TRUE(classify(workspace.root, command).path_protected);
+    EXPECT_EQ(evaluate_shell(workspace.root, command), PolicyVerdict::Deny);
+}
+
+// A read-only outer command must not launder a mutating git command hidden in
+// a substitution: the nested scope still carries hard-protected subcommands
+// (`config` write, `clean`) and approvable metadata writes (`branch -D`).
+TEST(ShellGuard, QuotedMutatingGitSubstitutionStaysDenied) {
+    TempWorkspace workspace;
+    for (const std::string& command :
+         {std::string{"echo \"$(git config user.name Test)\""},
+          std::string{"echo \"$(git clean -fdx)\""},
+          std::string{"echo \"$(git branch -D main)\""}}) {
+        EXPECT_EQ(evaluate_shell(workspace.root, command), PolicyVerdict::Deny) << command;
+    }
+}
+
+// `git config <key>` and `git config --local <key>` read; a second positional
+// or a mutation flag writes and stays hard-protected.
+TEST(ShellGuard, GitConfigReadFormIsAllowed) {
+    TempWorkspace workspace;
+    EXPECT_EQ(evaluate_shell(workspace.root, "git config rebase.conflictStyle"),
+              PolicyVerdict::Allow);
+    EXPECT_EQ(evaluate_shell(workspace.root, "git config --local rebase.conflictStyle"),
+              PolicyVerdict::Allow);
+    EXPECT_EQ(evaluate_shell(workspace.root, "git config --show-origin rebase.conflictStyle"),
+              PolicyVerdict::Allow);
+    EXPECT_EQ(evaluate_shell(workspace.root, "git config --get rebase.conflictStyle"),
+              PolicyVerdict::Allow);
+    EXPECT_EQ(evaluate_shell(workspace.root, "git config -l"), PolicyVerdict::Allow);
+}
+
+TEST(ShellGuard, GitConfigWriteFormStaysDenied) {
+    TempWorkspace workspace;
+    EXPECT_EQ(evaluate_shell(workspace.root, "git config user.name Test"), PolicyVerdict::Deny);
+    EXPECT_EQ(evaluate_shell(workspace.root, "git config --unset user.name"),
+              PolicyVerdict::Deny);
+    EXPECT_EQ(evaluate_shell(workspace.root, "git config --add user.name Test"),
+              PolicyVerdict::Deny);
+    EXPECT_EQ(evaluate_shell(workspace.root, "git config --edit"), PolicyVerdict::Deny);
+}
+
 } // namespace
