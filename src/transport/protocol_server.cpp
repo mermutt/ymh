@@ -1089,6 +1089,23 @@ void ProtocolServer::onMcpServerStatus(std::string detail) {
     }
 }
 
+void ProtocolServer::onNotification(const SessionId& session, std::string detail) {
+    // Attention is host-wide: a supervisor viewing another session (or another
+    // workspace) must still ring. Automation clients get the session event
+    // instead, so they are not included here.
+    for (auto& entry : connections_) {
+        Connection& conn = entry.second;
+        if (conn.dropped || !conn.hello_done || conn.profile != ServerProfile::Interactive) {
+            continue;
+        }
+        enqueue(conn, notification_json(
+                         notify::kHostEvent,
+                         to_json_value(HostNotice{HostNoticeKind::Notification,
+                                                  config_.workspace, session,
+                                                  std::move(detail)})));
+    }
+}
+
 void ProtocolServer::onHandoffResult(const SessionId& session, std::string detail) {
     for (auto& entry : connections_) {
         Connection& conn = entry.second;

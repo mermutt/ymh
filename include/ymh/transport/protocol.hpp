@@ -264,6 +264,9 @@ enum class HostNoticeKind : std::uint8_t {
     // `detail` is the bounded drop reason. Wire: "link_dropped". `kProtocolVersion`
     // stays 1 (87-D6): only a pre-87 client's strict parse is affected (87-F13).
     LinkDropped,
+    // Attention request from the `notify` tool in any session of this
+    // workspace. `detail` is the bounded message; `session` names the source.
+    Notification,
 };
 
 struct HostNotice {

@@ -484,6 +484,10 @@ void UiEventAdapter::onHostNotice(const WorkspaceId& workspace,
             // 77-D4a: handled by `SupervisorApp::handle_sink_notice` before the
             // adapter is consulted; a no-op here keeps `-Wswitch -Werror` clean.
             break;
+        case protocol::HostNoticeKind::Notification:
+            // Attention is rendered by `SupervisorApp::handle_sink_notice`; it
+            // is not conversation state.
+            break;
         case protocol::HostNoticeKind::HandoffResult: {
             if (notice.session.has_value()) {
                 if (SessionUiState* state = model_.session(*notice.session); state != nullptr) {

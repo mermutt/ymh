@@ -1869,22 +1869,6 @@ private:
                 state->applied_through = cursor->value;
             }
         }
-        if (envelope.event.type == EventType::Notification) {
-            // A notification is presentation state, not conversation state:
-            // show the message globally and ring only for a live delivery
-            // (there is no durable Notification event, but a replay-flagged
-            // envelope must never ring).
-            try {
-                const auto note = envelope.event.payload.get<payload::Notification>();
-                if (!note.message.empty()) {
-                    push_notice(note.message);
-                }
-            } catch (const std::exception&) {
-            }
-            if (!replay && terminal_ != nullptr) {
-                (void)terminal_->ringBell();
-            }
-        }
         adapter_.onSessionEnvelope(workspace, envelope);
         // OL-X3: reconcile the derived turn after every applied replay envelope,
         // so a late dangling turn is forced Idle in the same UI action that
@@ -1906,6 +1890,17 @@ private:
     // 77-D4/X-3: the extracted `on_notice` sink body. Runs on the UI thread.
     void handle_sink_notice(const WorkspaceId& workspace,
                             const protocol::HostNotice& notice) {
+        if (notice.kind == protocol::HostNoticeKind::Notification) {
+            // Host-wide, so it rings even when the user is viewing another
+            // session or workspace. The message is the notify tool's text.
+            if (!notice.detail.empty()) {
+                push_notice(notice.detail);
+            }
+            if (terminal_ != nullptr) {
+                (void)terminal_->ringBell();
+            }
+            return;
+        }
         if (notice.kind == protocol::HostNoticeKind::ReplayComplete &&
             notice.session.has_value()) {
             model_.endOpening(*notice.session);

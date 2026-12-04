@@ -28,6 +28,7 @@
 #include "ymh/host/workspace_host.hpp"
 #include "ymh/session/checkpoints.hpp"
 #include "ymh/session/errors.hpp"
+#include "ymh/session/events.hpp"
 #include "ymh/session/session.hpp"
 #include "ymh/session/session_manager.hpp"
 #include "ymh/session/text.hpp"
@@ -394,8 +395,26 @@ void HostRuntime::startForwarding() {
             }
             return;
         }
-        if (event.type != EventType::AssistantChunk &&
-            event.type != EventType::Notification) {
+        if (event.type == EventType::Notification) {
+            // A notification is attention, not session state. Broadcast a
+            // host-wide notice so a supervisor viewing another session or
+            // workspace rings, and keep the session live event for Automation
+            // clients such as `ymh run`.
+            std::string message;
+            if (event.payload.is_object()) {
+                message = event.payload.value("message", std::string{});
+            }
+            if (server_ != nullptr) {
+                server_->onNotification(event.session_id, std::move(message));
+            }
+            if (live_forwarder_) {
+                live_forwarder_(event);
+            } else if (server_ != nullptr) {
+                server_->onLiveEvent(event);
+            }
+            return;
+        }
+        if (event.type != EventType::AssistantChunk) {
             return;
         }
         if (live_forwarder_) {

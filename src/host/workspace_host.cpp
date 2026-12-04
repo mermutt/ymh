@@ -937,6 +937,9 @@ HostExitCode WorkspaceHost::Impl::startup() {
             }
             return outcome.get();
         });
+    // A persisted watch must resume its session with the resolver captured by
+    // the new agent; do it only after the broker wiring above.
+    runtime_->resume_watches();
 
     HostIdentity identity;
     identity.workspace   = config_.workspace;

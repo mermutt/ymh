@@ -50,7 +50,7 @@ constexpr std::array<WireEnumEntry<StreamFrom::Kind>, 3> kStreamKinds{{
     {StreamFrom::Kind::Cursor, "cursor"},
 }};
 
-constexpr std::array<WireEnumEntry<HostNoticeKind>, 8> kHostNoticeKinds{{
+constexpr std::array<WireEnumEntry<HostNoticeKind>, 9> kHostNoticeKinds{{
     {HostNoticeKind::SessionClosed, "session_closed"},
     {HostNoticeKind::SessionCreated, "session_created"},
     {HostNoticeKind::LeaseLost, "lease_lost"},
@@ -59,6 +59,7 @@ constexpr std::array<WireEnumEntry<HostNoticeKind>, 8> kHostNoticeKinds{{
     {HostNoticeKind::ReplayComplete, "replay_complete"},
     {HostNoticeKind::HandoffResult, "handoff_result"},
     {HostNoticeKind::LinkDropped, "link_dropped"},
+    {HostNoticeKind::Notification, "notification"},
 }};
 
 constexpr std::array<WireEnumEntry<PermissionAnswer>, 2> kPermissionAnswers{{

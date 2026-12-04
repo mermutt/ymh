@@ -26,6 +26,8 @@
 #include "ymh/agent/session_sandbox_policy.hpp"
 #include "ymh/agent/session_activator.hpp"
 #include "ymh/agent/subagent_service.hpp"
+#include "ymh/agent/watch_service.hpp"
+#include "ymh/agent/watch_tool.hpp"
 #include "ymh/cli/wiring.hpp"
 #include "ymh/commands/command_registry.hpp"
 #include "ymh/core/event_bus.hpp"
@@ -526,6 +528,26 @@ public:
         services_.route_catalog = route_catalog_.get();
         agents_ = std::make_unique<AgentRegistry>(services_, agent_config_);
 
+        WatchService::Resume resume_watch;
+        if (attach_permission_resolver) {
+            resume_watch = [this](const SessionId& session) {
+                if (agents_->findShared(session) != nullptr) {
+                    return;
+                }
+                const std::expected<AgentId, AgentError> resumed = agents_->resume(session);
+                if (!resumed.has_value()) {
+                    category_logger(LogCategory::Agent)
+                        .warn("watch: cannot reopen session " + session.value + ": " +
+                              resumed.error().detail);
+                }
+            };
+        }
+        watch_service_ = std::make_unique<WatchService>(
+            [this](const SessionId& session) { return agents_->findShared(session); },
+            std::move(resume_watch), root_ / ".ymh" / "watches.json",
+            category_logger(LogCategory::Agent));
+        registrations_.push_back(tools_.add(make_watch_tool(*watch_service_)));
+
         job_wakeup_ = std::make_unique<JobWakeupPolicy>(job_registry_, bus_,
                                                         JobWakeupConfig{}, *agents_);
         job_wakeup_->start();
@@ -710,6 +732,7 @@ public:
     std::unique_ptr<AgentPresetRoster> roster_;
     AgentServices                      services_;
     std::unique_ptr<AgentRegistry>     agents_;
+    std::unique_ptr<WatchService>      watch_service_;
     std::unique_ptr<RouteCatalog>      route_catalog_;
     JobRegistry                        job_registry_;
     std::unique_ptr<JobWakeupPolicy>   job_wakeup_;
@@ -854,6 +877,11 @@ SessionPersistence*   WorkspaceRuntime::persistence() noexcept { return impl_->p
 bool WorkspaceRuntime::hasDurableStore() const noexcept { return impl_->persistence_ != nullptr; }
 SessionManager&       WorkspaceRuntime::sessions() noexcept { return impl_->sessions_; }
 AgentRegistry&        WorkspaceRuntime::agents() noexcept { return *impl_->agents_; }
+void                  WorkspaceRuntime::resume_watches() {
+    if (impl_->watch_service_ != nullptr) {
+        impl_->watch_service_->resume_persisted();
+    }
+}
 CommandRegistry&      WorkspaceRuntime::commands() noexcept { return *impl_->commands_; }
 ToolRegistry&         WorkspaceRuntime::tools() noexcept { return impl_->tools_; }
 PermissionPolicy&     WorkspaceRuntime::policy() noexcept { return impl_->policy_; }

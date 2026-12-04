@@ -607,6 +607,8 @@ add_library(ymh_agent STATIC
     src/agent/subagent_types.cpp
     src/agent/tool_result_pruner.cpp
     src/agent/vision_gate.cpp
+    src/agent/watch_service.cpp
+    src/agent/watch_tool.cpp
     src/commands/command_registry.cpp
     src/commands/goal_command.cpp
     src/commands/handoff_command.cpp

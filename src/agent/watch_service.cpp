@@ -1,0 +1,471 @@
+#include "ymh/agent/watch_service.hpp"
+
+#include <algorithm>
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <nlohmann/json.hpp>
+
+#include "ymh/agent/agent_registry.hpp"
+#include "ymh/agent/provenance.hpp"
+#include "ymh/core/fs.hpp"
+#include "ymh/core/logger.hpp"
+#include "ymh/core/thread_name.hpp"
+#include "ymh/session/events.hpp"
+
+namespace ymh {
+namespace {
+
+using Json = nlohmann::json;
+
+constexpr std::string_view kSchema = "ymh.watches/1";
+constexpr std::chrono::seconds kMinInterval{10};
+constexpr std::chrono::hours   kMaxInterval{24};
+constexpr std::size_t          kMaxPromptBytes = 8u * 1024u;
+
+std::string_view trim_ascii(std::string_view text) {
+    while (!text.empty() &&
+           (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' ||
+            text.front() == '\n')) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() &&
+           (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' ||
+            text.back() == '\n')) {
+        text.remove_suffix(1);
+    }
+    return text;
+}
+
+bool valid_interval(std::chrono::milliseconds interval) noexcept {
+    return interval >= kMinInterval && interval <= kMaxInterval;
+}
+
+bool valid_prompt(std::string_view prompt) noexcept {
+    const std::string_view trimmed = trim_ascii(prompt);
+    return !trimmed.empty() && trimmed.size() <= kMaxPromptBytes;
+}
+
+bool write_all(int fd, std::string_view body) noexcept {
+    std::size_t written = 0;
+    while (written < body.size()) {
+        const ssize_t count = ::write(fd, body.data() + written, body.size() - written);
+        if (count < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (count == 0) {
+            return false;
+        }
+        written += static_cast<std::size_t>(count);
+    }
+    return true;
+}
+
+bool replace_atomically(const std::filesystem::path& target, std::string_view body) {
+    std::error_code error;
+    std::filesystem::create_directories(target.parent_path(), error);
+    if (error) {
+        return false;
+    }
+    const std::filesystem::path temp =
+        target.string() + ".tmp." + std::to_string(::getpid());
+    const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        return false;
+    }
+    bool ok = write_all(fd, body);
+    if (ok && ::fsync(fd) != 0) {
+        ok = false;
+    }
+    if (::close(fd) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        (void)::unlink(temp.c_str());
+        return false;
+    }
+    if (::rename(temp.c_str(), target.c_str()) != 0) {
+        (void)::unlink(temp.c_str());
+        return false;
+    }
+    fsync_parent_directory(target);
+    return true;
+}
+
+bool parse_int(std::string_view text, std::int64_t& value) noexcept {
+    if (text.empty()) {
+        return false;
+    }
+    const char* begin = text.data();
+    const char* end   = text.data() + text.size();
+    const auto  parsed = std::from_chars(begin, end, value);
+    return parsed.ec == std::errc{} && parsed.ptr == end;
+}
+
+} // namespace
+
+std::optional<std::chrono::milliseconds> parse_watch_interval(std::string_view text) noexcept {
+    const std::string_view trimmed = trim_ascii(text);
+    if (trimmed.empty()) {
+        return std::nullopt;
+    }
+
+    std::size_t digits = 0;
+    while (digits < trimmed.size() && trimmed[digits] >= '0' && trimmed[digits] <= '9') {
+        ++digits;
+    }
+    if (digits == 0) {
+        return std::nullopt;
+    }
+    std::int64_t raw = 0;
+    if (!parse_int(trimmed.substr(0, digits), raw) || raw <= 0) {
+        return std::nullopt;
+    }
+
+    std::string suffix{trim_ascii(trimmed.substr(digits))};
+    for (char& c : suffix) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    std::int64_t multiplier = 0;
+    if (suffix.empty() || suffix == "s" || suffix == "sec" || suffix == "secs" ||
+        suffix == "second" || suffix == "seconds") {
+        multiplier = 1000;
+    } else if (suffix == "ms" || suffix == "millisecond" || suffix == "milliseconds") {
+        multiplier = 1;
+    } else if (suffix == "m" || suffix == "min" || suffix == "mins" || suffix == "minute" ||
+               suffix == "minutes") {
+        multiplier = 60 * 1000;
+    } else if (suffix == "h" || suffix == "hr" || suffix == "hrs" || suffix == "hour" ||
+               suffix == "hours") {
+        multiplier = 60 * 60 * 1000;
+    } else {
+        return std::nullopt;
+    }
+    if (raw > std::numeric_limits<std::int64_t>::max() / multiplier) {
+        return std::nullopt;
+    }
+    const std::chrono::milliseconds interval{raw * multiplier};
+    if (!valid_interval(interval)) {
+        return std::nullopt;
+    }
+    return interval;
+}
+
+std::string format_watch_interval(std::chrono::milliseconds interval) {
+    const std::int64_t value = std::max<std::int64_t>(0, interval.count());
+    if (value % (60 * 60 * 1000) == 0) {
+        return std::to_string(value / (60 * 60 * 1000)) + "h";
+    }
+    if (value % (60 * 1000) == 0) {
+        return std::to_string(value / (60 * 1000)) + "m";
+    }
+    if (value % 1000 == 0) {
+        return std::to_string(value / 1000) + "s";
+    }
+    return std::to_string(value) + "ms";
+}
+
+std::string serialize_watch_state(const std::vector<WatchSpec>& watches) {
+    Json entries = Json::array();
+    for (const WatchSpec& watch : watches) {
+        entries.push_back(Json{{"session", watch.session.value},
+                               {"every_ms", watch.every.count()},
+                               {"prompt", watch.prompt}});
+    }
+    return Json{{"schema", std::string{kSchema}}, {"watches", std::move(entries)}}.dump(2) + "\n";
+}
+
+std::optional<std::vector<WatchSpec>> parse_watch_state(std::string_view body) {
+    Json document;
+    try {
+        document = Json::parse(body.begin(), body.end());
+    } catch (const Json::exception&) {
+        return std::nullopt;
+    }
+    if (!document.is_object() || !document.contains("schema") ||
+        !document.at("schema").is_string() ||
+        document.at("schema").get<std::string>() != kSchema) {
+        return std::nullopt;
+    }
+    if (!document.contains("watches") || !document.at("watches").is_array()) {
+        return std::nullopt;
+    }
+
+    std::vector<WatchSpec> watches;
+    for (const Json& entry : document.at("watches")) {
+        if (!entry.is_object()) {
+            return std::nullopt;
+        }
+        if (!entry.contains("session") || !entry.at("session").is_string() ||
+            !entry.contains("every_ms") || !entry.at("every_ms").is_number_integer() ||
+            !entry.contains("prompt") || !entry.at("prompt").is_string()) {
+            return std::nullopt;
+        }
+        WatchSpec watch;
+        watch.session.value = entry.at("session").get<std::string>();
+        watch.every = std::chrono::milliseconds{entry.at("every_ms").get<std::int64_t>()};
+        watch.prompt = entry.at("prompt").get<std::string>();
+        if (watch.session.value.empty() || !valid_interval(watch.every) ||
+            !valid_prompt(watch.prompt)) {
+            return std::nullopt;
+        }
+        watches.push_back(std::move(watch));
+    }
+    return watches;
+}
+
+WatchService::WatchService(Lookup lookup, std::filesystem::path state_path, Logger& logger,
+                           bool start_worker)
+    : WatchService(std::move(lookup), Resume{}, std::move(state_path), logger, start_worker) {}
+
+WatchService::WatchService(Lookup lookup, Resume resume, std::filesystem::path state_path,
+                           Logger& logger, bool start_worker)
+    : lookup_(std::move(lookup)),
+      resume_(std::move(resume)),
+      state_path_(std::move(state_path)),
+      logger_(logger) {
+    load();
+    if (start_worker) {
+        worker_ = std::thread([this] { run(); });
+    }
+}
+
+WatchService::WatchService(AgentRegistry& agents, std::filesystem::path state_path, Logger& logger)
+    : WatchService(
+          [&agents](const SessionId& session) { return agents.findShared(session); },
+          std::move(state_path), logger) {}
+
+WatchService::~WatchService() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stop_ = true;
+        changed_ = true;
+    }
+    cv_.notify_all();
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+}
+
+void WatchService::load() {
+    if (state_path_.empty()) {
+        return;
+    }
+    std::error_code error;
+    if (!std::filesystem::exists(state_path_, error) || error) {
+        return;
+    }
+    std::ifstream input{state_path_, std::ios::binary};
+    if (!input) {
+        logger_.warn("watch: cannot open " + state_path_.string());
+        return;
+    }
+    const std::string body{std::istreambuf_iterator<char>(input),
+                           std::istreambuf_iterator<char>()};
+    const std::optional<std::vector<WatchSpec>> parsed = parse_watch_state(body);
+    if (!parsed.has_value()) {
+        logger_.warn("watch: ignoring malformed " + state_path_.string());
+        return;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const WatchSpec& watch : *parsed) {
+        watches_[watch.session.value] = Entry{watch, now + watch.every};
+    }
+    if (!watches_.empty()) {
+        logger_.info("watch: restored " + std::to_string(watches_.size()) + " registration(s)");
+    }
+}
+
+bool WatchService::set(const SessionId& session, std::chrono::milliseconds every,
+                       std::string prompt) {
+    if (session.value.empty() || !valid_interval(every) || !valid_prompt(prompt)) {
+        return false;
+    }
+    const std::string_view trimmed = trim_ascii(prompt);
+    std::string            normalized{trimmed};
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        WatchSpec spec{session, every, std::move(normalized)};
+        watches_[session.value] = Entry{spec, std::chrono::steady_clock::now() + every};
+        changed_             = true;
+        if (!persist_locked()) {
+            logger_.warn("watch: cannot persist " + state_path_.string());
+        }
+    }
+    cv_.notify_all();
+    return true;
+}
+
+bool WatchService::clear(const SessionId& session) {
+    bool removed = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        removed = watches_.erase(session.value) > 0;
+        if (removed) {
+            changed_ = true;
+            if (!persist_locked()) {
+                logger_.warn("watch: cannot persist " + state_path_.string());
+            }
+        }
+    }
+    if (removed) {
+        cv_.notify_all();
+    }
+    return removed;
+}
+
+std::optional<WatchSpec> WatchService::get(const SessionId& session) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = watches_.find(session.value);
+    if (it == watches_.end()) {
+        return std::nullopt;
+    }
+    return it->second.spec;
+}
+
+std::vector<WatchSpec> WatchService::list() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<WatchSpec> result;
+    result.reserve(watches_.size());
+    for (const auto& [key, entry] : watches_) {
+        (void)key;
+        result.push_back(entry.spec);
+    }
+    return result;
+}
+
+void WatchService::resume_persisted() {
+    if (!resume_) {
+        return;
+    }
+    std::vector<SessionId> sessions;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto now = std::chrono::steady_clock::now();
+        sessions.reserve(watches_.size());
+        for (auto& [key, entry] : watches_) {
+            (void)key;
+            // The daemon calls this after the host and permission resolver are
+            // ready; give every watch a fresh interval from that point so a
+            // slow startup cannot fire into a half-built host.
+            entry.next = now + entry.spec.every;
+            sessions.push_back(entry.spec.session);
+        }
+        changed_ = true;
+    }
+    cv_.notify_all();
+    for (const SessionId& session : sessions) {
+        try {
+            resume_(session);
+        } catch (const std::exception& error) {
+            logger_.warn("watch: cannot reopen " + session.value + ": " + error.what());
+        }
+    }
+}
+
+bool WatchService::persist_locked() const {
+    if (state_path_.empty()) {
+        return true;
+    }
+    std::vector<WatchSpec> watches;
+    watches.reserve(watches_.size());
+    for (const auto& [key, entry] : watches_) {
+        (void)key;
+        watches.push_back(entry.spec);
+    }
+    return replace_atomically(state_path_, serialize_watch_state(watches));
+}
+
+void WatchService::run() {
+    set_current_thread_name("ymh-watch");
+    std::unique_lock<std::mutex> lock(mutex_);
+    while (!stop_) {
+        if (watches_.empty()) {
+            changed_ = false;
+            cv_.wait(lock, [this] { return stop_ || changed_; });
+            continue;
+        }
+
+        auto next = watches_.begin();
+        for (auto it = std::next(watches_.begin()); it != watches_.end(); ++it) {
+            if (it->second.next < next->second.next) {
+                next = it;
+            }
+        }
+        if (cv_.wait_until(lock, next->second.next,
+                           [this] { return stop_ || changed_; })) {
+            if (stop_) {
+                break;
+            }
+            changed_ = false;
+            continue;
+        }
+        if (stop_) {
+            break;
+        }
+
+        lock.unlock();
+        tick(std::chrono::steady_clock::now());
+        lock.lock();
+    }
+}
+
+void WatchService::tick(std::chrono::steady_clock::time_point now) {
+    std::vector<WatchSpec> due;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& [key, entry] : watches_) {
+            (void)key;
+            if (entry.next <= now) {
+                due.push_back(entry.spec);
+                entry.next = now + entry.spec.every;
+            }
+        }
+    }
+    for (const WatchSpec& spec : due) {
+        fire(spec);
+    }
+}
+
+void WatchService::fire(const WatchSpec& spec) {
+    std::shared_ptr<Agent> agent = lookup_ ? lookup_(spec.session) : nullptr;
+    if (!agent || agent->disposed()) {
+        return;
+    }
+    if (agent->state() != AgentState::Idle || agent->hasPendingWork()) {
+        return;
+    }
+
+    Message message;
+    message.role = Role::User;
+    ContentBlock block;
+    block.kind = ContentBlockKind::Text;
+    block.text = spec.prompt;
+    message.content.push_back(std::move(block));
+    message.source = plugin_message_source("watch", ContextFormed{});
+    if (agent->send(std::move(message)) != InboxResult::Accepted) {
+        logger_.warn("watch: prompt for " + spec.session.value + " was not accepted");
+    }
+}
+
+} // namespace ymh
