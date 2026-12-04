@@ -2,8 +2,9 @@
 
 // The single model-facing skill bridge (20-skills.md §5.4, §7.3). Registered in
 // WorkspaceRuntime before ToolRegistry::freeze(). Pure execute: returns the
-// cached body; appends nothing, touches no UI, makes no policy decision. Subject
-// to the unchanged permission gate (SK9, SK13).
+// cached body with `$ARGUMENTS` substituted; appends nothing, touches no UI,
+// makes no policy decision. Subject to the unchanged permission gate (SK9,
+// SK13).
 
 #include <memory>
 

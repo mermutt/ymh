@@ -57,4 +57,21 @@ std::string_view skill_trust_name(SkillTrust trust) noexcept {
     return "unknown";
 }
 
+std::string substitute_arguments(std::string_view body, std::string_view arguments) {
+    constexpr std::string_view token = "$ARGUMENTS";
+    std::string                out;
+    out.reserve(body.size());
+    std::size_t index = 0;
+    while (index < body.size()) {
+        if (body.compare(index, token.size(), token) == 0) {
+            out.append(arguments);
+            index += token.size();
+            continue;
+        }
+        out.push_back(body[index]);
+        ++index;
+    }
+    return out;
+}
+
 } // namespace ymh

@@ -89,11 +89,7 @@ bool is_ignored_compat_key(std::string_view key) {
     static constexpr std::string_view kIgnored[] = {
         "metadata", "compatibility", "disable-model-invocation", "agent",
         "mode",     "temperature",   "top_p",           "top-p",
-        "top_k",    "reasoning-effort",
-        // Claude Code command-style skills use `argument-hint` to describe the
-        // slash-command argument. ymh's `skill` tool takes only a name, so the
-        // hint is cosmetic, but the skill must still load without a warning.
-        "argument-hint"};
+        "top_k",    "reasoning-effort"};
     return std::find(std::begin(kIgnored), std::end(kIgnored), key) !=
            std::end(kIgnored);
 }
@@ -497,6 +493,7 @@ FrontmatterResult parse_skill_file(std::string_view content,
     std::vector<std::string> tags;
     std::string license;
     std::string model;
+    std::string argument_hint;
 
     const auto assign_value = [&](const std::string& key, std::string scalar) -> bool {
         if (key == "allowed-tools" || key == "tools") {
@@ -504,6 +501,10 @@ FrontmatterResult parse_skill_file(std::string_view content,
         }
         if (key == "tags") {
             return parse_string_list(scalar, tags);
+        }
+        if (key == "argument-hint") {
+            argument_hint = std::move(scalar);
+            return true;
         }
         if (is_ignored_compat_key(key)) {
             return true;
@@ -537,6 +538,17 @@ FrontmatterResult parse_skill_file(std::string_view content,
     const auto assign = [&](const std::string& key, std::string_view raw) -> bool {
         if (key == "allowed-tools" || key == "tools" || key == "tags") {
             return assign_value(key, trim(raw));
+        }
+        if (key == "argument-hint") {
+            // Claude Code writes hints such as
+            // `[pr-number] (omit = pre-PR local diff review)`, which starts
+            // with `[` but is not a YAML flow sequence. Keep the plain text
+            // when the scalar parser rejects the leading bracket.
+            std::string scalar;
+            if (!parse_scalar(raw, scalar)) {
+                scalar = trim(raw);
+            }
+            return assign_value(key, std::move(scalar));
         }
         if (is_ignored_compat_key(key)) {
             return true;
@@ -578,7 +590,7 @@ FrontmatterResult parse_skill_file(std::string_view content,
         }
         static constexpr std::string_view kKnownKeys[] = {
             "name", "description", "version", "allowed-tools", "tools", "tags", "license",
-            "model"};
+            "model", "argument-hint"};
         const bool known =
             std::find(std::begin(kKnownKeys), std::end(kKnownKeys), key) !=
             std::end(kKnownKeys);
@@ -603,7 +615,8 @@ FrontmatterResult parse_skill_file(std::string_view content,
                 read_block_scalar(lines, index + 1, header_end, *block, next);
             if (key == "description") {
                 scalar = fold_whitespace(scalar);
-            } else if (key == "name" || key == "license" || key == "model") {
+            } else if (key == "name" || key == "license" || key == "model" ||
+                       key == "argument-hint") {
                 scalar = fold_whitespace(scalar);
             }
             if (!assign_value(key, std::move(scalar))) {
@@ -656,6 +669,7 @@ FrontmatterResult parse_skill_file(std::string_view content,
     result.meta.tags = std::move(tags);
     result.meta.license = std::move(license);
     result.meta.model = std::move(model);
+    result.meta.argument_hint = std::move(argument_hint);
 
     std::string body;
     for (std::size_t index = body_begin; index < lines.size(); ++index) {

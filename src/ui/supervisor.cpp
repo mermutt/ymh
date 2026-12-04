@@ -382,8 +382,13 @@ std::string format_skills_listing(const nlohmann::json& result) {
             const std::string trust = skill.value("trust", std::string{});
             const std::string description =
                 collapse_to_single_line(skill.value("description", std::string{}));
+            const std::string argument_hint = skill.value("argument_hint", std::string{});
             const std::string tier = trust == "trusted" ? "[user]" : "[workspace]";
-            out += "  " + pad_field(name, 18) + pad_field(tier, 13) + description + "\n";
+            out += "  " + pad_field(name, 18) + pad_field(tier, 13) + description;
+            if (!argument_hint.empty()) {
+                out += "  (args: " + argument_hint + ")";
+            }
+            out += "\n";
         }
         out += "skills are offered to the model automatically; detail with /skills --show <name>\n";
     }
@@ -403,6 +408,10 @@ std::string format_skill_detail(const nlohmann::json& result) {
     out += "  trust:   " + result.value("trust", std::string{}) + "\n";
     out += "  source:  " + result.value("source", std::string{}) + "\n";
     out += "  version: " + std::to_string(result.value("version", 0)) + "\n";
+    const std::string argument_hint = result.value("argument_hint", std::string{});
+    if (!argument_hint.empty()) {
+        out += "  argument-hint: " + argument_hint + "\n";
+    }
     const nlohmann::json tags = result.value("tags", nlohmann::json::array());
     if (tags.is_array() && !tags.empty()) {
         out += "  tags:    " + join_json_strings(tags) + "\n";

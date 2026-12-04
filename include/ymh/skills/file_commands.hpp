@@ -8,7 +8,6 @@
 
 #include <filesystem>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "ymh/skills/skill_roots.hpp"
@@ -43,9 +42,5 @@ struct FileCommandCatalog {
 discover_file_commands(const std::vector<SkillRoot>& roots,
                        const std::vector<std::string>& reserved_names,
                        bool                            workspace_trusted);
-
-// Exactly one substitution pass of `$ARGUMENTS`; absent -> empty (50-I5).
-[[nodiscard]] std::string substitute_arguments(std::string_view body,
-                                               std::string_view arguments);
 
 } // namespace ymh

@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 
 #include "test_support.hpp"
@@ -12,6 +13,7 @@
 #include "ymh/skills/frontmatter.hpp"
 #include "ymh/skills/skill_catalog.hpp"
 #include "ymh/skills/skill_roots.hpp"
+#include "ymh/skills/skill_tool.hpp"
 #include "ymh/skills/skill_types.hpp"
 
 namespace {
@@ -45,8 +47,8 @@ You are a **Coverage Improvement Specialist** for the Louvre/Nik project.
 Iteratively raise the coverage of an existing golden-file test suite.
 )";
 
-// Claude Code command-style skills add `argument-hint`. ymh has no argument
-// substitution for skills, but the hint must not turn into a load warning.
+// Claude Code command-style skills advertise their accepted arguments. The
+// hint must load cleanly and be available to the skill tool.
 const char* kClaudeCreateUtSkill = R"(---
 name: create_ut
 description: |
@@ -59,6 +61,24 @@ allowed-tools: Read, Write, Edit, Bash, Grep, Glob
 ---
 
 Create a golden-file unit test using the module argument.
+)";
+
+// The shape used at work: an unquoted `[pr-number] ...` hint, which is a plain
+// string rather than a YAML flow sequence, and a body that branches on
+// `$ARGUMENTS`.
+const char* kNikeClinkoSkill = R"(---
+name: nike-clinko
+description: |
+  clinko(AI 리뷰어) 작업의 단일 진입점.
+  - 인자 없음: PR을 올리기 전 현재 브랜치 diff를 미리 리뷰한다.
+argument-hint: [pr-number] (omit = pre-PR local diff review)
+allowed-tools: Read, Bash, Grep, Glob
+---
+
+# clinko
+
+- `$ARGUMENTS`가 숫자면 **Mode B**.
+- 비어 있거나 숫자가 아니면 **Mode A**.
 )";
 
 TEST(SkillFrontmatter, AcceptsBareOpenCodeHeaderWithUnderscoreName) {
@@ -207,11 +227,30 @@ TEST(SkillFrontmatter, AcceptsClaudeArgumentHintWithoutWarning) {
 
     ASSERT_TRUE(parsed.error.empty()) << parsed.error;
     EXPECT_TRUE(parsed.warnings.empty());
+    EXPECT_EQ(parsed.meta.argument_hint, "<module name or source directory>");
     EXPECT_NE(parsed.meta.description.find("golden-file unit test"), std::string::npos);
     ASSERT_EQ(parsed.meta.allowed_tools.size(), 6U);
     EXPECT_EQ(parsed.meta.allowed_tools[0], "Read");
     EXPECT_EQ(parsed.meta.allowed_tools[5], "Glob");
     EXPECT_NE(parsed.body.find("module argument"), std::string::npos);
+}
+
+TEST(SkillFrontmatter, AcceptsUnquotedBracketArgumentHint) {
+    const ymh::FrontmatterResult parsed =
+        ymh::parse_skill_file(kNikeClinkoSkill, "nike-clinko", 16u * 1024u, 4096);
+
+    ASSERT_TRUE(parsed.error.empty()) << parsed.error;
+    EXPECT_TRUE(parsed.warnings.empty());
+    EXPECT_EQ(parsed.meta.argument_hint,
+              "[pr-number] (omit = pre-PR local diff review)");
+    EXPECT_NE(parsed.body.find("$ARGUMENTS"), std::string::npos);
+}
+
+TEST(SkillArguments, SubstitutesEveryTokenWithoutRecursiveExpansion) {
+    EXPECT_EQ(ymh::substitute_arguments("Mode `$ARGUMENTS`", "1234"), "Mode `1234`");
+    EXPECT_EQ(ymh::substitute_arguments("Mode `$ARGUMENTS`", ""), "Mode ``");
+    EXPECT_EQ(ymh::substitute_arguments("$ARGUMENTS and $ARGUMENTS", "$ARGUMENTS"),
+              "$ARGUMENTS and $ARGUMENTS");
 }
 
 TEST(SkillFrontmatter, LongKoreanBlockFitsExtendedFrontmatterBudget) {
@@ -352,7 +391,29 @@ TEST(SkillDiscovery, ClaudeSkillWithArgumentHintLoadsWithoutWarning) {
     ASSERT_NE(skill, nullptr);
     EXPECT_TRUE(catalog.warnings().empty());
     EXPECT_EQ(skill->source, ymh::SkillSource::Claude);
+    EXPECT_EQ(skill->meta.argument_hint, "<module name or source directory>");
     EXPECT_NE(skill->meta.description.find("golden-file unit test"), std::string::npos);
+    EXPECT_NE(catalog.index_section().find(
+                  "create_ut (args: <module name or source directory>)"),
+              std::string::npos);
+}
+
+TEST(SkillTool, AdvertisesOptionalArguments) {
+    TempWorkspace      workspace;
+    LocalEnvironment   environment{workspace.root};
+    NullLogger         logger;
+    SkillCatalogConfig config;
+    auto catalog = std::make_shared<SkillCatalog>(
+        config, environment, std::vector<ymh::SkillRoot>{}, logger);
+    const auto tool = ymh::make_skill_tool(catalog);
+
+    const ymh::ToolSchema schema = tool->schema();
+    ASSERT_TRUE(schema.input_schema.contains("properties"));
+    ASSERT_TRUE(schema.input_schema["properties"].contains("arguments"));
+    EXPECT_EQ(schema.input_schema["properties"]["arguments"]["type"], "string");
+    const auto& required = schema.input_schema["required"];
+    ASSERT_EQ(required.size(), 1U);
+    EXPECT_EQ(required[0], "name");
 }
 
 TEST(SkillDiscovery, UntrustedWorkspaceNeedsTheExposeFlag) {

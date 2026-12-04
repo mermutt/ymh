@@ -236,7 +236,13 @@ std::string build_index(const std::vector<const Skill*>& skills, std::size_t max
     const std::string header =
         "Available skills (load a skill's full instructions with the `skill` tool):\n";
     const auto entry = [](const Skill* skill) {
-        return "- " + skill->meta.name.value + ": " + skill->meta.description + "\n";
+        std::string line = "- " + skill->meta.name.value;
+        if (!skill->meta.argument_hint.empty()) {
+            line += " (args: " + skill->meta.argument_hint + ")";
+        }
+        line += ": " + skill->meta.description;
+        line.push_back('\n');
+        return line;
     };
     const auto note = [](std::size_t remaining) {
         return "(" + std::to_string(remaining) + " more skills not shown; run /skills)\n";

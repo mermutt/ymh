@@ -46,6 +46,10 @@ struct SkillMetadata {
     std::vector<std::string> tags;
     std::string              license;
     std::string              model;          // advisory hint — never enforced
+    // Claude Code command-style skills advertise their accepted arguments.
+    // The skill tool accepts an optional `arguments` value and substitutes it
+    // for `$ARGUMENTS` in the body.
+    std::string              argument_hint;
 };
 
 struct Skill {
@@ -58,5 +62,10 @@ struct Skill {
 
 [[nodiscard]] std::string_view skill_source_name(SkillSource source) noexcept;
 [[nodiscard]] std::string_view skill_trust_name(SkillTrust trust) noexcept;
+
+// Exactly one substitution pass of `$ARGUMENTS`; an absent value becomes empty.
+// Tokens inside `arguments` are not expanded again.
+[[nodiscard]] std::string substitute_arguments(std::string_view body,
+                                               std::string_view arguments);
 
 } // namespace ymh

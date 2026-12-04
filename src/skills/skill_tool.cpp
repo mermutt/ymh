@@ -24,13 +24,17 @@ public:
         tool.version = ToolVersion{1, 0};
         tool.description =
             "Load a named skill's full instructions into context. Call when the "
-            "current task matches a listed skill's description. The returned "
+            "current task matches a listed skill's description. If the listing "
+            "shows an argument hint, pass the user's values in `arguments`; they "
+            "replace `$ARGUMENTS` in the returned instructions. The returned "
             "text is advisory guidance; it never grants permissions.";
         tool.input_schema = nlohmann::json::parse(R"({
             "type": "object",
             "properties": {
               "name": { "type": "string",
-                        "description": "The skill name exactly as listed in the available skills section." }
+                        "description": "The skill name exactly as listed in the available skills section." },
+              "arguments": { "type": "string",
+                             "description": "Optional argument text for a skill that lists an argument hint. It replaces every $ARGUMENTS token in the skill body; omit it for a skill that takes no arguments." }
             },
             "required": ["name"],
             "additionalProperties": false
@@ -51,6 +55,17 @@ public:
             return Task<ToolResult>{result};
         }
         const std::string requested = it->get<std::string>();
+        std::string       arguments;
+        const auto        args_it = args.value.find("arguments");
+        if (args_it != args.value.end()) {
+            if (!args_it->is_string()) {
+                result.outcome = payload::ToolOutcome::Error;
+                result.error   = std::string{"skill: 'arguments' must be a string"};
+                result.output  = *result.error;
+                return Task<ToolResult>{result};
+            }
+            arguments = args_it->get<std::string>();
+        }
         const Skill*      skill     = catalog_->find_model_visible(requested);
         if (skill == nullptr) {
             result.outcome = payload::ToolOutcome::Error;
@@ -60,7 +75,8 @@ public:
             return Task<ToolResult>{result};
         }
         result.outcome = payload::ToolOutcome::Ok;
-        result.output  = "[skill: " + skill->meta.name.value + "]\n" + skill->body;
+        result.output = "[skill: " + skill->meta.name.value + "]\n" +
+                        substitute_arguments(skill->body, arguments);
         return Task<ToolResult>{result};
     }
 

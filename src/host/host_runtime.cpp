@@ -218,7 +218,8 @@ nlohmann::json skill_list_json(const SkillCatalog& catalog) {
                                         {"source", std::string{skill_source_name(skill.source)}},
                                         {"version", skill.meta.version},
                                         {"tags", skill.meta.tags},
-                                        {"allowed_tools", skill.meta.allowed_tools}});
+                                        {"allowed_tools", skill.meta.allowed_tools},
+                                        {"argument_hint", skill.meta.argument_hint}});
     }
     nlohmann::json warnings = nlohmann::json::array();
     for (const SkillLoadWarning& warning : catalog.warnings()) {
@@ -245,6 +246,7 @@ nlohmann::json skill_show_json(const Skill& skill) {
                           {"version", skill.meta.version},
                           {"tags", skill.meta.tags},
                           {"allowed_tools", skill.meta.allowed_tools},
+                          {"argument_hint", skill.meta.argument_hint},
                           {"body", skill.body}};
 }
 
