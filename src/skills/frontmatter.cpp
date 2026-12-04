@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -93,15 +94,158 @@ bool is_ignored_compat_key(std::string_view key) {
            std::end(kIgnored);
 }
 
-bool is_block_scalar(std::string_view value) {
-    if (value.empty() || (value[0] != '|' && value[0] != '>')) {
-        return false;
+struct BlockScalarHeader {
+    bool literal = true;  // '|' vs '>'
+    bool strip   = false; // '-'
+    bool keep    = false; // '+'
+    int  indent  = 0;     // explicit indentation indicator, 0 = auto
+};
+
+std::optional<BlockScalarHeader> parse_block_scalar_header(std::string_view value) {
+    const std::string trimmed = trim(value);
+    if (trimmed.empty() || (trimmed.front() != '|' && trimmed.front() != '>')) {
+        return std::nullopt;
     }
-    std::string_view rest = value.substr(1);
-    if (!rest.empty() && (rest[0] == '+' || rest[0] == '-')) {
-        rest = rest.substr(1);
+    BlockScalarHeader header;
+    header.literal = trimmed.front() == '|';
+    std::size_t index = 1;
+    while (index < trimmed.size()) {
+        const char c = trimmed[index];
+        if (c == '+') {
+            if (header.strip) {
+                return std::nullopt;
+            }
+            header.keep = true;
+            ++index;
+        } else if (c == '-') {
+            if (header.keep) {
+                return std::nullopt;
+            }
+            header.strip = true;
+            ++index;
+        } else if (c >= '1' && c <= '9' && header.indent == 0) {
+            header.indent = c - '0';
+            ++index;
+        } else {
+            break;
+        }
     }
-    return rest.empty();
+    while (index < trimmed.size() &&
+           (trimmed[index] == ' ' || trimmed[index] == '\t')) {
+        ++index;
+    }
+    if (index < trimmed.size() && trimmed[index] != '#') {
+        return std::nullopt;
+    }
+    return header;
+}
+
+std::size_t leading_indent(std::string_view line) {
+    std::size_t index = 0;
+    while (index < line.size() && (line[index] == ' ' || line[index] == '\t')) {
+        ++index;
+    }
+    return index;
+}
+
+// A skill `description` is a single index line, so literal (`|`) and folded
+// (`>`) block scalars are normalized the same way: line wrapping becomes one
+// space. This is what the round-trip through the model actually needs.
+std::string fold_whitespace(std::string_view text) {
+    std::string out;
+    bool        pending_space = false;
+    for (const char c : text) {
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            if (!out.empty()) {
+                pending_space = true;
+            }
+            continue;
+        }
+        if (pending_space) {
+            out.push_back(' ');
+            pending_space = false;
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+// Reads a `|` / `>` block starting at `begin`. `next` is set to the first line
+// after the block; blank lines belong to the block until a non-indented line.
+std::string read_block_scalar(const std::vector<std::string_view>& lines,
+                              std::size_t begin, std::size_t end,
+                              const BlockScalarHeader& header, std::size_t& next) {
+    std::size_t indent = static_cast<std::size_t>(header.indent);
+    if (indent == 0) {
+        for (std::size_t index = begin; index < end; ++index) {
+            if (trim(lines[index]).empty()) {
+                continue;
+            }
+            if (!is_indented(lines[index])) {
+                break;
+            }
+            const std::size_t candidate = leading_indent(lines[index]);
+            indent = indent == 0 ? candidate : std::min(indent, candidate);
+        }
+    }
+
+    std::vector<std::string> content;
+    std::size_t              index = begin;
+    for (; index < end; ++index) {
+        const std::string_view raw = lines[index];
+        if (!trim(raw).empty() && !is_indented(raw)) {
+            break;
+        }
+        if (trim(raw).empty()) {
+            content.emplace_back();
+            continue;
+        }
+        std::size_t cut = 0;
+        while (cut < raw.size() && cut < indent &&
+               (raw[cut] == ' ' || raw[cut] == '\t')) {
+            ++cut;
+        }
+        content.emplace_back(raw.substr(cut));
+    }
+    next = index;
+
+    std::string out;
+    if (header.literal) {
+        for (std::size_t line = 0; line < content.size(); ++line) {
+            if (line != 0) {
+                out.push_back('\n');
+            }
+            out += content[line];
+        }
+    } else {
+        bool previous_nonempty = false;
+        for (const std::string& line : content) {
+            if (line.empty()) {
+                out.push_back('\n');
+                previous_nonempty = false;
+                continue;
+            }
+            if (previous_nonempty) {
+                out.push_back(' ');
+            }
+            out += line;
+            previous_nonempty = true;
+        }
+    }
+
+    if (header.strip) {
+        while (!out.empty() && out.back() == '\n') {
+            out.pop_back();
+        }
+    } else if (!header.keep) {
+        while (!out.empty() && out.back() == '\n') {
+            out.pop_back();
+        }
+        if (!out.empty()) {
+            out.push_back('\n');
+        }
+    }
+    return out;
 }
 
 bool parse_scalar(std::string_view raw, std::string& out) {
@@ -205,12 +349,21 @@ std::string truncate_description(std::string description, std::size_t max_bytes)
     if (description.size() <= max_bytes) {
         return description;
     }
-    std::string truncated = description.substr(0, max_bytes);
-    const std::size_t space = truncated.find_last_of(" \t");
-    if (space != std::string::npos) {
+    // Never cut a UTF-8 sequence in half: the work skill descriptions are
+    // Korean, so a raw byte slice can leave invalid text in the index.
+    std::size_t cut = max_bytes;
+    while (cut > 0 && cut < description.size() &&
+           (static_cast<unsigned char>(description[cut]) & 0xC0u) == 0x80u) {
+        --cut;
+    }
+    std::string truncated = description.substr(0, cut);
+    const std::size_t space = truncated.find_last_of(" \t\n");
+    if (space != std::string::npos && space > 0) {
         truncated.resize(space);
     }
-    while (!truncated.empty() && (truncated.back() == ' ' || truncated.back() == '\t')) {
+    while (!truncated.empty() &&
+           (truncated.back() == ' ' || truncated.back() == '\t' ||
+            truncated.back() == '\n')) {
         truncated.pop_back();
     }
     return truncated;
@@ -246,19 +399,23 @@ FrontmatterResult parse_skill_file(std::string_view content,
 
     if (fenced) {
         header_begin = start + 1;
+        bool closed = false;
         for (std::size_t index = header_begin; index < lines.size(); ++index) {
             region_bytes += lines[index].size() + 1;
             if (region_bytes > max_frontmatter_bytes) {
                 result.error = "frontmatter exceeds max_frontmatter_bytes";
                 return result;
             }
-            if (trim(lines[index]) == kFence) {
+            // A `---` inside a block scalar is content, so only an
+            // unindented fence closes the frontmatter.
+            if (!is_indented(lines[index]) && trim(lines[index]) == kFence) {
                 header_end = index;
                 body_begin = index + 1;
+                closed     = true;
                 break;
             }
         }
-        if (body_begin == lines.size()) {
+        if (!closed) {
             result.error = "missing closing '---' fence";
             return result;
         }
@@ -269,8 +426,19 @@ FrontmatterResult parse_skill_file(std::string_view content,
         // ordinary prose is never mistaken for frontmatter.
         std::size_t index = header_begin;
         bool        saw_header_key = false;
+        bool        in_block_scalar = false;
         while (index < lines.size()) {
             const std::string_view raw = lines[index];
+            if (in_block_scalar) {
+                // A block scalar owns every indented line and blank line until
+                // a non-indented line ends it; that line may be another key or
+                // the start of the body.
+                if (trim(raw).empty() || is_indented(raw)) {
+                    ++index;
+                    continue;
+                }
+                in_block_scalar = false;
+            }
             if (trim(raw).empty()) {
                 break;
             }
@@ -292,6 +460,10 @@ FrontmatterResult parse_skill_file(std::string_view content,
             }
             if (key == "name" || key == "description") {
                 saw_header_key = true;
+            }
+            if (parse_block_scalar_header(std::string_view{line}.substr(colon + 1))
+                    .has_value()) {
+                in_block_scalar = true;
             }
             ++index;
         }
@@ -322,19 +494,15 @@ FrontmatterResult parse_skill_file(std::string_view content,
     std::string license;
     std::string model;
 
-    const auto assign = [&](const std::string& key, std::string_view raw) -> bool {
+    const auto assign_value = [&](const std::string& key, std::string scalar) -> bool {
         if (key == "allowed-tools" || key == "tools") {
-            return parse_string_list(raw, allowed_tools);
+            return parse_string_list(scalar, allowed_tools);
         }
         if (key == "tags") {
-            return parse_string_list(raw, tags);
+            return parse_string_list(scalar, tags);
         }
         if (is_ignored_compat_key(key)) {
             return true;
-        }
-        std::string scalar;
-        if (!parse_scalar(raw, scalar)) {
-            return false;
         }
         if (key == "name") {
             if (!scalar.empty()) {
@@ -362,18 +530,36 @@ FrontmatterResult parse_skill_file(std::string_view content,
         return true;
     };
 
-    for (std::size_t index = header_begin; index < header_end; ++index) {
+    const auto assign = [&](const std::string& key, std::string_view raw) -> bool {
+        if (key == "allowed-tools" || key == "tools" || key == "tags") {
+            return assign_value(key, trim(raw));
+        }
+        if (is_ignored_compat_key(key)) {
+            return true;
+        }
+        std::string scalar;
+        if (!parse_scalar(raw, scalar)) {
+            return false;
+        }
+        return assign_value(key, std::move(scalar));
+    };
+
+    std::size_t index = header_begin;
+    while (index < header_end) {
         const std::string_view raw = lines[index];
         if (trim(raw).empty()) {
+            ++index;
             continue;
         }
         // Nested YAML (`metadata:` children) is preserved only as ignored text;
         // the subset parser does not interpret it.
         if (is_indented(raw)) {
+            ++index;
             continue;
         }
         const std::string line = trim(raw);
         if (line.front() == '#') {
+            ++index;
             continue;
         }
         const std::size_t colon = line.find(':');
@@ -394,20 +580,33 @@ FrontmatterResult parse_skill_file(std::string_view content,
             std::end(kKnownKeys);
         if (!known && !is_ignored_compat_key(key)) {
             result.warnings.push_back("ignored unknown frontmatter key '" + key + "'");
+            ++index;
             continue;
         }
         if (std::find(seen_keys.begin(), seen_keys.end(), key) != seen_keys.end()) {
             result.warnings.push_back("ignored duplicate frontmatter key '" + key + "'");
+            ++index;
             continue;
         }
         seen_keys.push_back(key);
-        std::string_view raw_value = std::string_view{line}.substr(colon + 1);
+        const std::string_view raw_value = std::string_view{line}.substr(colon + 1);
         const std::string trimmed_raw = trim(raw_value);
-        if (is_block_scalar(trimmed_raw)) {
+        if (const std::optional<BlockScalarHeader> block =
+                parse_block_scalar_header(trimmed_raw);
+            block.has_value()) {
+            std::size_t next = index + 1;
+            std::string scalar =
+                read_block_scalar(lines, index + 1, header_end, *block, next);
             if (key == "description") {
-                result.error = "unsupported construct (block scalar)";
+                scalar = fold_whitespace(scalar);
+            } else if (key == "name" || key == "license" || key == "model") {
+                scalar = fold_whitespace(scalar);
+            }
+            if (!assign_value(key, std::move(scalar))) {
+                result.error = "invalid value for '" + key + "'";
                 return result;
             }
+            index = next;
             continue;
         }
         if (!trimmed_raw.empty() &&
@@ -420,6 +619,7 @@ FrontmatterResult parse_skill_file(std::string_view content,
             result.error = "invalid value for '" + key + "'";
             return result;
         }
+        ++index;
     }
 
     // OpenCode derives the skill id from the path; the frontmatter `name` is a

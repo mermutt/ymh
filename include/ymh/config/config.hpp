@@ -442,9 +442,13 @@ struct SkillsSettings {
     std::vector<std::string> roots;
     std::size_t max_skills = 256;
     std::size_t max_skill_bytes = 64u * 1024u;
-    std::size_t max_description_bytes = 512;
-    std::size_t max_index_bytes = 8u * 1024u;
-    std::size_t max_frontmatter_bytes = 4u * 1024u;
+    // Long descriptions carry trigger keywords at the end; keep enough to load
+    // the skill index without forcing users to rewrite their SKILL.md files.
+    std::size_t max_description_bytes = 2048;
+    // Match SkillCatalogConfig: a 23-skill tree with wrapped descriptions does
+    // not fit in the old 8 KiB index / 4 KiB frontmatter defaults.
+    std::size_t max_index_bytes = 32u * 1024u;
+    std::size_t max_frontmatter_bytes = 16u * 1024u;
 };
 
 // [presets] — agent presets (42 §2.5, 43 §3). Additive.

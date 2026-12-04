@@ -31,9 +31,13 @@ struct SkillCatalogConfig {
     bool        workspace_trusted = false;
     std::size_t max_skills = 256;
     std::size_t max_skill_bytes = 64u * 1024u;
-    std::size_t max_description_bytes = 512;
-    std::size_t max_index_bytes = 8u * 1024u;
-    std::size_t max_frontmatter_bytes = 4u * 1024u;
+    // Work skill descriptions carry trigger keywords at the end; 512 bytes cut
+    // them off. 2 KiB covers the wrapped descriptions seen in practice.
+    std::size_t max_description_bytes = 2048;
+    // 23-skill work trees routinely exceed the old 8 KiB / 4 KiB bounds once
+    // descriptions are multi-line; let the index and frontmatter hold the tree.
+    std::size_t max_index_bytes = 32u * 1024u;
+    std::size_t max_frontmatter_bytes = 16u * 1024u;
 };
 
 class SkillCatalog {

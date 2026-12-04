@@ -81,6 +81,141 @@ metadata:
     ASSERT_FALSE(parsed.warnings.empty());
 }
 
+TEST(SkillFrontmatter, AcceptsLiteralBlockDescription) {
+    const std::string content = R"(---
+name: nike-guide
+description: |
+  Nike 프로젝트에 준비된 skill / subagent 전체 목록과
+  각 항목의 용도를 정리한다.
+---
+Body
+)";
+    const ymh::FrontmatterResult parsed =
+        ymh::parse_skill_file(content, "nike-guide", kMaxFrontmatter, kMaxDescription);
+
+    ASSERT_TRUE(parsed.error.empty()) << parsed.error;
+    EXPECT_EQ(parsed.meta.description,
+              "Nike 프로젝트에 준비된 skill / subagent 전체 목록과 각 항목의 용도를 정리한다.");
+    EXPECT_NE(parsed.body.find("Body"), std::string::npos);
+}
+
+TEST(SkillFrontmatter, AcceptsFoldedBlockDescriptionAndChomping) {
+    const std::string content = R"(---
+name: nike-guide
+description: >-
+  First wrapped line
+  second wrapped line.
+---
+Body
+)";
+    const ymh::FrontmatterResult parsed =
+        ymh::parse_skill_file(content, "nike-guide", kMaxFrontmatter, kMaxDescription);
+
+    ASSERT_TRUE(parsed.error.empty()) << parsed.error;
+    EXPECT_EQ(parsed.meta.description, "First wrapped line second wrapped line.");
+}
+
+TEST(SkillFrontmatter, BlockScalarFenceLineIsContent) {
+    const std::string content = R"(---
+name: nike-guide
+description: |
+  first line
+  ---
+  third line
+---
+Body starts here
+)";
+    const ymh::FrontmatterResult parsed =
+        ymh::parse_skill_file(content, "nike-guide", kMaxFrontmatter, kMaxDescription);
+
+    ASSERT_TRUE(parsed.error.empty()) << parsed.error;
+    EXPECT_EQ(parsed.meta.description, "first line --- third line");
+    EXPECT_NE(parsed.body.find("Body starts here"), std::string::npos);
+}
+
+TEST(SkillFrontmatter, BareHeaderWithBlockScalarAndBlankLine) {
+    const std::string content = R"(name: nike-guide
+description: |
+  first paragraph
+
+  second paragraph
+# Body starts here
+)";
+    const ymh::FrontmatterResult parsed =
+        ymh::parse_skill_file(content, "nike-guide", kMaxFrontmatter, kMaxDescription);
+
+    ASSERT_TRUE(parsed.error.empty()) << parsed.error;
+    EXPECT_EQ(parsed.meta.description, "first paragraph second paragraph");
+    EXPECT_NE(parsed.body.find("# Body starts here"), std::string::npos);
+}
+
+TEST(SkillFrontmatter, ClosingFenceAtEofIsAccepted) {
+    const std::string content = "---\nname: nike-guide\ndescription: Short.\n---";
+    const ymh::FrontmatterResult parsed =
+        ymh::parse_skill_file(content, "nike-guide", kMaxFrontmatter, kMaxDescription);
+
+    ASSERT_TRUE(parsed.error.empty()) << parsed.error;
+    EXPECT_EQ(parsed.meta.description, "Short.");
+    EXPECT_TRUE(parsed.body.empty());
+}
+
+TEST(SkillFrontmatter, WorkStyleWrappedDescriptionKeepsTriggerKeywords) {
+    const std::string content = R"(---
+name: nike-debug
+description: |
+  Nike 시뮬레이션 hang(데드락), assertion 실패, 패킷 흐름/순서 문제를 진단한다.
+  .llm/wiki/pages/workflows/debugging.md 방법론에 따라 조사한다.
+  Proactively invoke this skill (do NOT answer directly) when the user reports
+  a simulation hang, deadlock, assertion failure, or packet flow/ordering.
+  Trigger keywords: "디버깅", "debugging", "hang", "deadlock", "assert"
+allowed-tools: Read, Write, Edit, Bash, Grep, Glob
+---
+
+Diagnose a simulation hang.
+)";
+    const ymh::FrontmatterResult parsed =
+        ymh::parse_skill_file(content, "nike-debug", 16u * 1024u, 2048);
+
+    ASSERT_TRUE(parsed.error.empty()) << parsed.error;
+    EXPECT_NE(parsed.meta.description.find("Trigger keywords:"), std::string::npos);
+    EXPECT_NE(parsed.meta.description.find("\"deadlock\""), std::string::npos);
+    ASSERT_EQ(parsed.meta.allowed_tools.size(), 6U);
+    EXPECT_EQ(parsed.meta.allowed_tools[0], "Read");
+    EXPECT_EQ(parsed.meta.allowed_tools[5], "Glob");
+    EXPECT_NE(parsed.body.find("Diagnose a simulation hang."), std::string::npos);
+}
+
+TEST(SkillFrontmatter, LongKoreanBlockFitsExtendedFrontmatterBudget) {
+    std::string description;
+    for (int index = 0; index < 1600; ++index) {
+        description += "가";
+    }
+    const std::string content = "---\nname: nike-guide\ndescription: |\n  " +
+                                description + "\n---\nBody\n";
+    const ymh::FrontmatterResult parsed =
+        ymh::parse_skill_file(content, "nike-guide", 16u * 1024u, kMaxDescription);
+
+    ASSERT_TRUE(parsed.error.empty()) << parsed.error;
+    EXPECT_LE(parsed.meta.description.size(), kMaxDescription);
+    EXPECT_FALSE(parsed.warnings.empty());
+}
+
+TEST(SkillFrontmatter, DescriptionTruncationKeepsUtf8Boundaries) {
+    const std::string content = R"(---
+name: nike-guide
+description: |
+  가나다라마
+---
+Body
+)";
+    const ymh::FrontmatterResult parsed =
+        ymh::parse_skill_file(content, "nike-guide", kMaxFrontmatter, 8);
+
+    ASSERT_TRUE(parsed.error.empty()) << parsed.error;
+    EXPECT_EQ(parsed.meta.description, "가나");
+    EXPECT_FALSE(parsed.warnings.empty());
+}
+
 TEST(SkillFrontmatter, ToleratesUnknownKeysAndYamlComments) {
     const std::string content = R"(---
 # comment
@@ -142,6 +277,33 @@ TEST(SkillDiscovery, FindsOpenCodeProjectTreesUnchanged) {
         visible = visible || listed->meta.name.value == "improve_ut";
     }
     EXPECT_TRUE(visible);
+}
+
+TEST(SkillDiscovery, ClaudeSkillWithBlockScalarDescriptionLoads) {
+    TempWorkspace workspace;
+    write_file(workspace.root / ".claude" / "skills" / "nike-guide" / "SKILL.md",
+               R"(---
+name: nike-guide
+description: |
+  Nike 프로젝트에 준비된 skill / subagent 전체 목록과
+  각 항목의 용도를 정리한다.
+---
+Body
+)");
+
+    LocalEnvironment environment{workspace.root};
+    NullLogger       logger;
+    SkillCatalogConfig config;
+    config.workspace_trusted = true;
+
+    SkillCatalog catalog{config, environment, ymh::workspace_skill_roots(workspace.root), logger};
+    catalog.discover();
+
+    const ymh::Skill* skill = catalog.find("nike-guide");
+    ASSERT_NE(skill, nullptr);
+    EXPECT_EQ(skill->meta.description,
+              "Nike 프로젝트에 준비된 skill / subagent 전체 목록과 각 항목의 용도를 정리한다.");
+    EXPECT_EQ(skill->source, ymh::SkillSource::Claude);
 }
 
 TEST(SkillDiscovery, UntrustedWorkspaceNeedsTheExposeFlag) {
