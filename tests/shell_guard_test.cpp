@@ -346,6 +346,50 @@ TEST(ShellGuard, QuotedMutatingGitSubstitutionStaysDenied) {
     }
 }
 
+// A `cd` changes where later relative operands resolve. The guard used to scan
+// every segment against the starting workspace root, so a scratch `.ymh` under
+// /tmp was mistaken for the workspace's own protected metadata.
+TEST(ShellGuard, CdMovesTheProtectedYmhBoundary) {
+    TempWorkspace workspace;
+    const std::string root = workspace.root.string();
+    EXPECT_EQ(evaluate_shell(workspace.root, "mkdir -p /tmp/skillprobe/.ymh"),
+              PolicyVerdict::Allow);
+    EXPECT_EQ(evaluate_shell(workspace.root, "cd /tmp/skillprobe && mkdir -p .ymh"),
+              PolicyVerdict::Allow);
+    EXPECT_EQ(evaluate_shell(workspace.root,
+                             "cd /tmp/skillprobe && cat > /tmp/skillprobe/.ymh/trust.json"),
+              PolicyVerdict::Allow);
+    EXPECT_EQ(evaluate_shell(workspace.root,
+                             "cd /tmp/skillprobe && cat > .ymh/trust.json"),
+              PolicyVerdict::Allow);
+    EXPECT_EQ(evaluate_shell(workspace.root, "cd " + root + "/sub && mkdir -p .ymh"),
+              PolicyVerdict::Allow);
+    EXPECT_EQ(evaluate_shell(workspace.root, "cd " + root + "/sub && cat > .ymh/x"),
+              PolicyVerdict::Allow);
+    EXPECT_EQ(evaluate_shell(workspace.root, "mkdir -p .ymh"), PolicyVerdict::Deny);
+    EXPECT_EQ(evaluate_shell(workspace.root, "cd " + root + " && mkdir -p .ymh"),
+              PolicyVerdict::Deny);
+    EXPECT_EQ(evaluate_shell(workspace.root, "cd " + root + " && cat > .ymh/x"),
+              PolicyVerdict::Deny);
+    EXPECT_EQ(evaluate_shell(workspace.root,
+                             "cd /tmp/skillprobe && cat > " + root + "/.ymh/trust.json"),
+              PolicyVerdict::Deny);
+    // A cd in a pipeline or after `||` may not move the current shell's cwd;
+    // keep resolving against the workspace root there.
+    EXPECT_EQ(evaluate_shell(workspace.root,
+                             "cd /tmp/skillprobe | cat > " + root + "/.ymh/x"),
+              PolicyVerdict::Deny);
+    EXPECT_EQ(evaluate_shell(workspace.root,
+                             "cd /tmp/skillprobe || cat > " + root + "/.ymh/x"),
+              PolicyVerdict::Deny);
+    EXPECT_EQ(evaluate_shell(workspace.root,
+                             "cd /tmp/skillprobe; cat > " + root + "/.ymh/x"),
+              PolicyVerdict::Deny);
+    EXPECT_EQ(evaluate_shell(workspace.root,
+                             "true || cd /tmp/skillprobe && cat > " + root + "/.ymh/x"),
+              PolicyVerdict::Deny);
+}
+
 // `git config <key>` and `git config --local <key>` read; a second positional
 // or a mutation flag writes and stays hard-protected.
 TEST(ShellGuard, GitConfigReadFormIsAllowed) {

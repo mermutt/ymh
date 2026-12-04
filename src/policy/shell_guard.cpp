@@ -2158,10 +2158,24 @@ bool scan_protected_tokens(const std::vector<Token>& toks, const RootSet& roots,
                            const std::filesystem::path& cwd, bool kernel_confinement,
                            const std::filesystem::path& tmp_root, bool relaxed_sed,
                            int depth = 0) {
-    std::size_t i = 0;
-    const std::size_t n = toks.size();
+    std::size_t              i = 0;
+    const std::size_t        n = toks.size();
+    std::filesystem::path    current   = cwd;
+    bool                     cwd_known = true;
+    std::string              previous_separator;
+    int                      paren_depth = 0;
     while (i < n) {
-        if (toks[i].kind == TokKind::Separator || toks[i].kind == TokKind::Structural) {
+        if (toks[i].kind == TokKind::Separator) {
+            previous_separator = toks[i].text;
+            ++i;
+            continue;
+        }
+        if (toks[i].kind == TokKind::Structural) {
+            if (toks[i].text == "(") {
+                ++paren_depth;
+            } else if (toks[i].text == ")" && paren_depth > 0) {
+                --paren_depth;
+            }
             ++i;
             continue;
         }
@@ -2170,6 +2184,10 @@ bool scan_protected_tokens(const std::vector<Token>& toks, const RootSet& roots,
                toks[j].kind != TokKind::Structural) {
             ++j;
         }
+        // A preceding `cd` changes the base for this segment. Without this,
+        // `cd /tmp/probe && cat > .ymh/x` was resolved against the workspace
+        // root and hard-denied as the workspace's own `.ymh`.
+        const std::filesystem::path segment_cwd = cwd_known ? current : cwd;
         std::string executable;
         if (toks[i].kind == TokKind::Word) {
             executable = basename_of(toks[i].text);
@@ -2191,7 +2209,7 @@ bool scan_protected_tokens(const std::vector<Token>& toks, const RootSet& roots,
         GitScope git_scope;
         const bool git_invocation = executable == "git";
         if (git_invocation) {
-            git_scope = classify_git_subcommand(toks, i, j, roots, cwd);
+            git_scope = classify_git_subcommand(toks, i, j, roots, segment_cwd);
         }
         bool skip_git_path_operand = false;
         for (std::size_t k = i; k < j; ++k) {
@@ -2205,7 +2223,7 @@ bool scan_protected_tokens(const std::vector<Token>& toks, const RootSet& roots,
                     ++t;
                 }
                 if (t < j && toks[t].kind == TokKind::Word &&
-                    scan_token_protected(toks[t].text, roots, cwd,
+                    scan_token_protected(toks[t].text, roots, segment_cwd,
                                          /*allow_ymh_read=*/false)) {
                     return true;
                 }
@@ -2227,7 +2245,7 @@ bool scan_protected_tokens(const std::vector<Token>& toks, const RootSet& roots,
                 }
             }
             if (read_only && k != i &&
-                git_metadata_readable(toks[k].text, executable, roots, cwd)) {
+                git_metadata_readable(toks[k].text, executable, roots, segment_cwd)) {
                 continue;
             }
             if (pattern_token.has_value() && k == *pattern_token) {
@@ -2264,13 +2282,13 @@ bool scan_protected_tokens(const std::vector<Token>& toks, const RootSet& roots,
                     // and approvable metadata writes (`branch -D`, checkout -b)
                     // that a read-only outer command would otherwise launder.
                     const ScopeResult inner_scope =
-                        scope_impl(inner, roots, cwd, kernel_confinement, relaxed_sed,
-                                   tmp_root);
+                        scope_impl(inner, roots, segment_cwd, kernel_confinement,
+                                   relaxed_sed, tmp_root);
                     if (inner_scope.protected_target || inner_scope.metadata_write) {
                         return true;
                     }
                     const Scan inner_scan = scan(inner);
-                    if (scan_protected_tokens(inner_scan.tokens, roots, cwd,
+                    if (scan_protected_tokens(inner_scan.tokens, roots, segment_cwd,
                                               kernel_confinement, tmp_root, relaxed_sed,
                                               depth + 1)) {
                         return true;
@@ -2278,8 +2296,72 @@ bool scan_protected_tokens(const std::vector<Token>& toks, const RootSet& roots,
                 }
                 scan_text = blank_substitutions(scan_text);
             }
-            if (scan_token_protected(scan_text, roots, cwd, read_only)) {
+            if (scan_token_protected(scan_text, roots, segment_cwd, read_only)) {
                 return true;
+            }
+        }
+        // Track `cd`/`pushd` for the next segment exactly like the risk and
+        // scope classifiers. The cd operand itself was already scanned against
+        // the old cwd above.
+        const std::size_t cw = strip_prefixes(toks, i, j);
+        const bool next_is_and =
+            j < n && toks[j].kind == TokKind::Separator && toks[j].text == "&&";
+        const bool pipeline_context =
+            previous_separator == "|" || previous_separator == "|&" ||
+            previous_separator == "&";
+        // Only trust a cd that runs in the current shell and is followed by
+        // `&&`: a failed cd then skips the next segment, and `;`/`||`/newline
+        // keep the old cwd when the cd fails. A cd after `||` may be skipped
+        // while the following `&&` still runs, so it is not safe either.
+        // Pipelines/background/subshells do not move the parent shell's cwd.
+        const bool cd_moves_parent =
+            paren_depth == 0 && !pipeline_context && previous_separator != "||" &&
+            (j == n || next_is_and);
+        if (cd_moves_parent && cw < j && toks[cw].kind == TokKind::Word &&
+            (toks[cw].text == "cd" || toks[cw].text == "pushd")) {
+            std::size_t count   = 0;
+            std::string operand;
+            bool        unknown = false;
+            for (std::size_t k = cw + 1; k < j; ++k) {
+                if (toks[k].kind == TokKind::Redirect) {
+                    ++k;
+                    continue;
+                }
+                if (toks[k].kind != TokKind::Word) {
+                    continue;
+                }
+                // `2>/dev/null` contributes Word("2") before the redirect; it
+                // is an fd prefix, not the cd operand.
+                if (k + 1 < j && toks[k + 1].kind == TokKind::Redirect &&
+                    toks[k].text.find_first_not_of("0123456789") == std::string::npos) {
+                    continue;
+                }
+                if (toks[k].text == "--") {
+                    continue;
+                }
+                if (is_option(toks[k].text)) {
+                    unknown = true;
+                    continue;
+                }
+                ++count;
+                operand = toks[k].text;
+                if (toks[k].had_unexpanded) {
+                    unknown = true;
+                }
+            }
+            if (count != 1 || unknown) {
+                cwd_known = false;
+            } else if (const auto expanded = expand_home_ref(operand, false)) {
+                current   = std::filesystem::path{*expanded}.lexically_normal();
+                cwd_known = true;
+            } else if (is_home_ref(operand, false)) {
+                current   = std::filesystem::path{"/"};
+                cwd_known = true;
+            } else {
+                const std::filesystem::path path{operand};
+                current = path.is_absolute() ? path.lexically_normal()
+                                             : (current / path).lexically_normal();
+                cwd_known = true;
             }
         }
         i = j;
