@@ -18,11 +18,12 @@ public:
         return ToolSchema{
             ToolName{"watch"},
             ToolVersion{1, 0},
-            "Schedule a recurring prompt in this same session. Use it when the user asks you to "
-            "check something periodically (for example new chat messages every 5 minutes). The "
-            "prompt runs as a new turn only when this session is idle; a busy or waiting session "
-            "skips that tick. The registration survives daemon restarts. Call with stop=true to "
-            "cancel. This only schedules prompts; it never sends messages or grants permissions.",
+            "Schedule a recurring prompt in a dedicated monitor session. Use it when the user asks "
+            "you to check something periodically (for example new chat messages every 5 minutes). "
+            "The registering session stays clean; the monitor receives the prompt and runs it as "
+            "a new turn only when idle, skipping a busy tick. The registration survives daemon "
+            "restarts. Call with stop=true to cancel. This only schedules prompts; it never sends "
+            "messages or grants permissions.",
             nlohmann::json{
                 {"type", "object"},
                 {"properties",
@@ -37,8 +38,15 @@ public:
                       nlohmann::json{
                           {"type", "string"},
                           {"description",
-                           "The prompt to send to this session each interval. State the whole "
-                           "task, including any 'notify me, do not act without approval' rules."}}},
+                           "The prompt to send to the monitor session each interval. State the "
+                           "whole task, including any 'notify me, do not act without approval' "
+                           "rules."}}},
+                     {"label",
+                      nlohmann::json{
+                          {"type", "string"},
+                          {"description",
+                           "Optional short name for the dedicated monitor session, for example "
+                           "'mchat'."}}},
                      {"stop",
                       nlohmann::json{
                           {"type", "boolean"},
@@ -76,16 +84,28 @@ public:
                             "every must be an interval such as 30s, 5m, 1h, or seconds "
                             "(minimum 10s, maximum 24h)"};
         }
-        if (!service_.set(context.sessionId(), *interval, prompt->get<std::string>())) {
+        if (!service_.set(context.sessionId(), *interval, prompt->get<std::string>(),
+                          arguments.value.value("label", std::string{}))) {
             throw ToolError{ToolErrorCode::InvalidArguments,
-                            "watch rejected the interval or prompt (prompt must be non-empty and "
-                            "at most 8 KiB)"};
+                            "watch could not register: check the interval and prompt (prompt must "
+                            "be non-empty and at most 8 KiB) and that a monitor session can be "
+                            "created"};
         }
 
         result.outcome = payload::ToolOutcome::Ok;
-        result.output  = "watching every " + format_watch_interval(*interval) +
-                        "; the prompt runs in this session when idle. Use watch(stop=true) to "
-                        "cancel.";
+        const std::optional<WatchSpec> spec = service_.get(context.sessionId());
+        if (spec.has_value()) {
+            const std::string title =
+                spec->label.empty() ? "watch" : "watch: " + spec->label;
+            result.output =
+                "watching in dedicated session " + spec->session.value + " (title '" + title +
+                "') every " + format_watch_interval(*interval) +
+                ". The parent session stays clean; notifications ring host-wide. Open that "
+                "session to see proposals. Use watch(stop=true) here or there to cancel.";
+        } else {
+            result.output = "watching every " + format_watch_interval(*interval) +
+                            "; the prompt runs in a dedicated session when idle.";
+        }
         return Task<ToolResult>{std::move(result)};
     }
 

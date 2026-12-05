@@ -192,6 +192,19 @@ ToolConfig make_tool_config(const Config& config) {
     return tool_config;
 }
 
+std::string watch_session_title(std::string_view label) {
+    std::string title{"watch"};
+    if (!label.empty()) {
+        title += ": ";
+        title += label;
+    }
+    try {
+        return normalize_title(title);
+    } catch (const std::exception&) {
+        return "watch";
+    }
+}
+
 PermissionConfig make_permission_config(const Config& config) {
     return to_permission_config(config);
 }
@@ -542,10 +555,42 @@ public:
                 }
             };
         }
+        WatchService::Create create_watch =
+            [this](const SessionId& parent, std::string_view label) -> std::optional<SessionId> {
+            try {
+                std::shared_ptr<Session> parent_session = sessions_.sessionPtr(parent);
+                const SessionHeader&     header         = parent_session->header();
+                SessionOptions           options;
+                options.cwd               = header.cwd;
+                options.serverProfile     = header.serverProfile;
+                options.model             = header.model;
+                options.model_name        = header.model_name.value_or("");
+                options.title             = watch_session_title(label);
+                options.agent_preset      = header.agent_preset;
+                options.permission_preset = header.permission_preset;
+                options.endpoint          = header.endpoint;
+                options.profile_id        = header.profile_id;
+                const std::expected<AgentId, AgentError> created = agents_->create(options);
+                if (!created.has_value()) {
+                    category_logger(LogCategory::Agent)
+                        .warn("watch: cannot create monitor session: " + created.error().detail);
+                    return std::nullopt;
+                }
+                const std::shared_ptr<AgentLoop> agent = agents_->getShared(*created);
+                if (agent == nullptr) {
+                    return std::nullopt;
+                }
+                return agent->session();
+            } catch (const std::exception& error) {
+                category_logger(LogCategory::Agent)
+                    .warn(std::string{"watch: cannot create monitor session: "} + error.what());
+                return std::nullopt;
+            }
+        };
         watch_service_ = std::make_unique<WatchService>(
             [this](const SessionId& session) { return agents_->findShared(session); },
-            std::move(resume_watch), root_ / ".ymh" / "watches.json",
-            category_logger(LogCategory::Agent));
+            std::move(create_watch), std::move(resume_watch),
+            root_ / ".ymh" / "watches.json", category_logger(LogCategory::Agent));
         registrations_.push_back(tools_.add(make_watch_tool(*watch_service_)));
 
         job_wakeup_ = std::make_unique<JobWakeupPolicy>(job_registry_, bus_,

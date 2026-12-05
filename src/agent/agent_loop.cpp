@@ -1347,6 +1347,9 @@ void AgentLoop::runTurn() {
         }
         appendUserMessage(trigger.message);
     }
+    const bool watch_turn =
+        trigger.kind != InboxKind::Inject && trigger.message.source.has_value() &&
+        trigger.message.source->plugin == "watch";
     // 73-D9: the normalized current user prompt, captured once for the turn.
     // Repetition is only meaningful for a turn that carries user prompt text, so
     // an Inject turn (or an empty/whitespace-only prompt) is ineligible: it
@@ -1708,6 +1711,19 @@ void AgentLoop::runTurn() {
         const bool repeated_same = no_tool && repetition_eligible &&
                                    repeats_same_prompt_answer(current_prompt_hash, answer_hash);
         const bool non_action = no_tool && (blank || repeated_distinct || repeated_same);
+        if (watch_turn && non_action) {
+            // A periodic check that finds nothing is a successful no-op, not a
+            // failed task. End it silently instead of injecting the corrective
+            // nudge or a "no substantive response" error.
+            if (usage.has_value()) {
+                session_.append(payload::TokenUsage{*usage, turn});
+            }
+            session_.append(payload::StepEnded{turn, step});
+            session_.append(payload::TurnEnded{turn, response.finish});
+            state_ = AgentState::Idle;
+            noteTerminal();
+            return;
+        }
         if (non_action && !nudge_emitted_for_turn) {
             if (usage.has_value()) {
                 session_.append(payload::TokenUsage{*usage, turn});

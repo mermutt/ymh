@@ -185,9 +185,11 @@ std::string format_watch_interval(std::chrono::milliseconds interval) {
 std::string serialize_watch_state(const std::vector<WatchSpec>& watches) {
     Json entries = Json::array();
     for (const WatchSpec& watch : watches) {
-        entries.push_back(Json{{"session", watch.session.value},
+        entries.push_back(Json{{"parent", watch.parent.value},
+                               {"session", watch.session.value},
                                {"every_ms", watch.every.count()},
-                               {"prompt", watch.prompt}});
+                               {"prompt", watch.prompt},
+                               {"label", watch.label}});
     }
     return Json{{"schema", std::string{kSchema}}, {"watches", std::move(entries)}}.dump(2) + "\n";
 }
@@ -220,10 +222,18 @@ std::optional<std::vector<WatchSpec>> parse_watch_state(std::string_view body) {
         }
         WatchSpec watch;
         watch.session.value = entry.at("session").get<std::string>();
+        // Legacy schema-1 entries are in-session watches: the registering
+        // session and the monitor session are the same.
+        watch.parent.value = entry.contains("parent") && entry.at("parent").is_string()
+                                 ? entry.at("parent").get<std::string>()
+                                 : watch.session.value;
         watch.every = std::chrono::milliseconds{entry.at("every_ms").get<std::int64_t>()};
         watch.prompt = entry.at("prompt").get<std::string>();
-        if (watch.session.value.empty() || !valid_interval(watch.every) ||
-            !valid_prompt(watch.prompt)) {
+        if (entry.contains("label") && entry.at("label").is_string()) {
+            watch.label = entry.at("label").get<std::string>();
+        }
+        if (watch.parent.value.empty() || watch.session.value.empty() ||
+            !valid_interval(watch.every) || !valid_prompt(watch.prompt)) {
             return std::nullopt;
         }
         watches.push_back(std::move(watch));
@@ -233,11 +243,13 @@ std::optional<std::vector<WatchSpec>> parse_watch_state(std::string_view body) {
 
 WatchService::WatchService(Lookup lookup, std::filesystem::path state_path, Logger& logger,
                            bool start_worker)
-    : WatchService(std::move(lookup), Resume{}, std::move(state_path), logger, start_worker) {}
+    : WatchService(std::move(lookup), Create{}, Resume{}, std::move(state_path), logger,
+                   start_worker) {}
 
-WatchService::WatchService(Lookup lookup, Resume resume, std::filesystem::path state_path,
-                           Logger& logger, bool start_worker)
+WatchService::WatchService(Lookup lookup, Create create, Resume resume,
+                           std::filesystem::path state_path, Logger& logger, bool start_worker)
     : lookup_(std::move(lookup)),
+      create_(std::move(create)),
       resume_(std::move(resume)),
       state_path_(std::move(state_path)),
       logger_(logger) {
@@ -288,26 +300,58 @@ void WatchService::load() {
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(mutex_);
     for (const WatchSpec& watch : *parsed) {
-        watches_[watch.session.value] = Entry{watch, now + watch.every};
+        watches_[watch.parent.value] = Entry{watch, now + watch.every};
     }
     if (!watches_.empty()) {
         logger_.info("watch: restored " + std::to_string(watches_.size()) + " registration(s)");
     }
 }
 
-bool WatchService::set(const SessionId& session, std::chrono::milliseconds every,
-                       std::string prompt) {
-    if (session.value.empty() || !valid_interval(every) || !valid_prompt(prompt)) {
+bool WatchService::set(const SessionId& parent, std::chrono::milliseconds every,
+                       std::string prompt, std::string label) {
+    if (parent.value.empty() || !valid_interval(every) || !valid_prompt(prompt)) {
         return false;
     }
-    const std::string_view trimmed = trim_ascii(prompt);
-    std::string            normalized{trimmed};
+    std::string normalized_prompt{trim_ascii(prompt)};
+    std::string normalized_label{trim_ascii(label)};
+    if (normalized_label.size() > 120) {
+        normalized_label.resize(120);
+    }
+
+    SessionId monitor;
+    bool      fresh = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto                  it = watches_.find(parent.value);
+        if (it != watches_.end()) {
+            monitor = it->second.spec.session;
+            // A schema-1 watch ran in the registering session. Re-registering
+            // with a Create callback upgrades it to a dedicated monitor.
+            if (create_ && monitor.value == parent.value) {
+                monitor.value.clear();
+            }
+        }
+    }
+    if (monitor.value.empty()) {
+        if (create_) {
+            const std::optional<SessionId> created = create_(parent, normalized_label);
+            if (!created.has_value() || created->value.empty()) {
+                return false;
+            }
+            monitor = *created;
+        } else {
+            monitor = parent;
+        }
+        fresh = true;
+    }
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        WatchSpec spec{session, every, std::move(normalized)};
-        watches_[session.value] = Entry{spec, std::chrono::steady_clock::now() + every};
-        changed_             = true;
+        WatchSpec spec{parent, monitor, every, std::move(normalized_prompt),
+                       std::move(normalized_label)};
+        const auto now = std::chrono::steady_clock::now();
+        watches_[parent.value] = Entry{std::move(spec), fresh ? now : now + every};
+        changed_               = true;
         if (!persist_locked()) {
             logger_.warn("watch: cannot persist " + state_path_.string());
         }
@@ -316,11 +360,22 @@ bool WatchService::set(const SessionId& session, std::chrono::milliseconds every
     return true;
 }
 
-bool WatchService::clear(const SessionId& session) {
+bool WatchService::clear(const SessionId& id) {
     bool removed = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        removed = watches_.erase(session.value) > 0;
+        removed = watches_.erase(id.value) > 0;
+        if (!removed) {
+            // The user may ask the dedicated monitor session to stop; find the
+            // registration by its monitor session id.
+            for (auto it = watches_.begin(); it != watches_.end(); ++it) {
+                if (it->second.spec.session.value == id.value) {
+                    watches_.erase(it);
+                    removed = true;
+                    break;
+                }
+            }
+        }
         if (removed) {
             changed_ = true;
             if (!persist_locked()) {
@@ -334,9 +389,9 @@ bool WatchService::clear(const SessionId& session) {
     return removed;
 }
 
-std::optional<WatchSpec> WatchService::get(const SessionId& session) const {
+std::optional<WatchSpec> WatchService::get(const SessionId& parent) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    const auto it = watches_.find(session.value);
+    const auto it = watches_.find(parent.value);
     if (it == watches_.end()) {
         return std::nullopt;
     }
@@ -358,23 +413,53 @@ void WatchService::resume_persisted() {
     if (!resume_) {
         return;
     }
-    std::vector<SessionId> sessions;
+    std::vector<WatchSpec> specs;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        const auto now = std::chrono::steady_clock::now();
-        sessions.reserve(watches_.size());
+        const auto                  now = std::chrono::steady_clock::now();
+        specs.reserve(watches_.size());
         for (auto& [key, entry] : watches_) {
             (void)key;
             // The daemon calls this after the host and permission resolver are
             // ready; give every watch a fresh interval from that point so a
             // slow startup cannot fire into a half-built host.
             entry.next = now + entry.spec.every;
-            sessions.push_back(entry.spec.session);
+            specs.push_back(entry.spec);
         }
         changed_ = true;
     }
     cv_.notify_all();
-    for (const SessionId& session : sessions) {
+
+    std::vector<SessionId> to_resume;
+    for (const WatchSpec& spec : specs) {
+        if (create_ && spec.parent.value == spec.session.value) {
+            // Schema-1 watch: reopen the registering session so its header is
+            // available, then move future checks into a dedicated monitor.
+            try {
+                resume_(spec.parent);
+            } catch (const std::exception& error) {
+                logger_.warn("watch: cannot reopen " + spec.parent.value + ": " + error.what());
+            }
+            const std::optional<SessionId> monitor = create_(spec.parent, spec.label);
+            if (monitor.has_value() && !monitor->value.empty()) {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    const auto it = watches_.find(spec.parent.value);
+                    if (it != watches_.end()) {
+                        it->second.spec.session = *monitor;
+                        if (!persist_locked()) {
+                            logger_.warn("watch: cannot persist " + state_path_.string());
+                        }
+                    }
+                }
+                to_resume.push_back(*monitor);
+                continue;
+            }
+        }
+        to_resume.push_back(spec.session);
+    }
+
+    for (const SessionId& session : to_resume) {
         try {
             resume_(session);
         } catch (const std::exception& error) {

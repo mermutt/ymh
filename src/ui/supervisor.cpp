@@ -1892,9 +1892,25 @@ private:
                             const protocol::HostNotice& notice) {
         if (notice.kind == protocol::HostNoticeKind::Notification) {
             // Host-wide, so it rings even when the user is viewing another
-            // session or workspace. The message is the notify tool's text.
-            if (!notice.detail.empty()) {
-                push_notice(notice.detail);
+            // session or workspace. Prefix the monitor session's title when the
+            // catalog has it, so the notice says which watch fired.
+            std::string text = notice.detail;
+            if (notice.session.has_value()) {
+                for (const WorkspaceHistory& history : model_.catalog.workspaces) {
+                    if (history.id != workspace) {
+                        continue;
+                    }
+                    for (const SessionHistoryEntry& entry : history.sessions) {
+                        if (entry.id == *notice.session && !entry.title.empty()) {
+                            text = entry.title + ": " + text;
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+            if (!text.empty()) {
+                push_notice(text);
             }
             if (terminal_ != nullptr) {
                 (void)terminal_->ringBell();

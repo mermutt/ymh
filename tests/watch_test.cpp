@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -121,16 +122,28 @@ TEST(WatchInterval, FormatsCompact) {
 TEST(WatchState, SerializesAndParsesRoundTrip) {
     std::vector<WatchSpec> watches{
         WatchSpec{SessionId{"11111111-1111-4111-8111-111111111111"},
-                  std::chrono::minutes{5}, "check mchat"},
+                  SessionId{"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}, std::chrono::minutes{5},
+                  "check mchat", "mchat"},
         WatchSpec{SessionId{"22222222-2222-4222-8222-222222222222"},
-                  std::chrono::hours{1}, "check email"},
+                  SessionId{"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}, std::chrono::hours{1},
+                  "check email", "email"},
     };
     const std::string body = serialize_watch_state(watches);
     const auto        parsed = parse_watch_state(body);
     ASSERT_TRUE(parsed.has_value());
     ASSERT_EQ(parsed->size(), 2U);
     EXPECT_EQ(parsed->at(0).prompt, "check mchat");
+    EXPECT_EQ(parsed->at(0).parent.value, "11111111-1111-4111-8111-111111111111");
+    EXPECT_EQ(parsed->at(0).session.value, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    EXPECT_EQ(parsed->at(0).label, "mchat");
     EXPECT_EQ(parsed->at(1).every, std::chrono::hours{1});
+
+    const auto legacy = parse_watch_state(
+        R"({"schema":"ymh.watches/1","watches":[{"session":"legacy","every_ms":300000,"prompt":"x"}]})");
+    ASSERT_TRUE(legacy.has_value());
+    ASSERT_EQ(legacy->size(), 1U);
+    EXPECT_EQ(legacy->front().parent.value, "legacy");
+    EXPECT_EQ(legacy->front().session.value, "legacy");
 
     EXPECT_FALSE(parse_watch_state("{}").has_value());
     EXPECT_FALSE(parse_watch_state(
@@ -186,7 +199,7 @@ TEST(WatchService, ResumesPersistedSessionsOnRequest) {
 
     bool resumed = false;
     WatchService restored(
-        [](const SessionId&) { return std::shared_ptr<Agent>{}; },
+        [](const SessionId&) { return std::shared_ptr<Agent>{}; }, WatchService::Create{},
         [&resumed](const SessionId& id) {
             EXPECT_EQ(id.value, "66666666-6666-4666-8666-666666666666");
             resumed = true;
@@ -196,6 +209,101 @@ TEST(WatchService, ResumesPersistedSessionsOnRequest) {
     restored.resume_persisted();
     EXPECT_TRUE(resumed);
     EXPECT_TRUE(restored.get(session).has_value());
+}
+
+TEST(WatchService, CreatesAndUsesADedicatedMonitor) {
+    TempWorkspace workspace;
+    NullLogger    logger;
+    const SessionId parent{"77777777-7777-4777-8777-777777777777"};
+    const SessionId monitor{"88888888-8888-4888-8888-888888888888"};
+    auto            agent = std::make_shared<FakeAgent>(monitor);
+    bool            created = false;
+
+    WatchService service(
+        [agent, monitor](const SessionId& id) -> std::shared_ptr<Agent> {
+            return id.value == monitor.value ? std::static_pointer_cast<Agent>(agent)
+                                             : std::shared_ptr<Agent>{};
+        },
+        [&created, monitor](const SessionId& p, std::string_view label) {
+            EXPECT_EQ(p.value, "77777777-7777-4777-8777-777777777777");
+            EXPECT_EQ(label, "mchat");
+            created = true;
+            return std::optional<SessionId>{monitor};
+        },
+        WatchService::Resume{}, workspace.root / ".ymh" / "watches.json", logger, false);
+
+    ASSERT_TRUE(service.set(parent, std::chrono::seconds{10}, "check mchat", "mchat"));
+    EXPECT_TRUE(created);
+    const std::optional<WatchSpec> spec = service.get(parent);
+    ASSERT_TRUE(spec.has_value());
+    EXPECT_EQ(spec->parent.value, parent.value);
+    EXPECT_EQ(spec->session.value, monitor.value);
+    EXPECT_EQ(spec->label, "mchat");
+
+    service.tick(std::chrono::steady_clock::now() + std::chrono::seconds{11});
+    ASSERT_EQ(agent->sent().size(), 1U);
+    EXPECT_EQ(first_text(agent->sent().front()), "check mchat");
+}
+
+TEST(WatchService, UpgradesLegacyInSessionWatch) {
+    TempWorkspace workspace;
+    NullLogger    logger;
+    const auto    path = workspace.root / ".ymh" / "watches.json";
+    const SessionId parent{"99999999-9999-4999-8999-999999999999"};
+    const SessionId monitor{"aaaaaaaa-9999-4aaa-8aaa-aaaaaaaaaaaa"};
+
+    {
+        WatchService legacy([](const SessionId&) { return std::shared_ptr<Agent>{}; }, path,
+                            logger, false);
+        ASSERT_TRUE(legacy.set(parent, std::chrono::minutes{5}, "check mchat"));
+        ASSERT_TRUE(legacy.get(parent).has_value());
+        EXPECT_EQ(legacy.get(parent)->session.value, parent.value);
+    }
+
+    bool created = false;
+    WatchService upgraded(
+        [](const SessionId&) { return std::shared_ptr<Agent>{}; },
+        [&created, monitor](const SessionId&, std::string_view) {
+            created = true;
+            return std::optional<SessionId>{monitor};
+        },
+        WatchService::Resume{}, path, logger, false);
+    ASSERT_TRUE(upgraded.set(parent, std::chrono::minutes{5}, "check mchat", "mchat"));
+    EXPECT_TRUE(created);
+    const std::optional<WatchSpec> spec = upgraded.get(parent);
+    ASSERT_TRUE(spec.has_value());
+    EXPECT_EQ(spec->session.value, monitor.value);
+}
+
+TEST(WatchService, MigratesLegacyWatchOnStartup) {
+    TempWorkspace workspace;
+    NullLogger    logger;
+    const auto    path = workspace.root / ".ymh" / "watches.json";
+    const SessionId parent{"bbbbbbbb-9999-4bbb-8bbb-bbbbbbbbbbbb"};
+    const SessionId monitor{"cccccccc-9999-4ccc-8ccc-cccccccccccc"};
+
+    {
+        WatchService legacy([](const SessionId&) { return std::shared_ptr<Agent>{}; }, path,
+                            logger, false);
+        ASSERT_TRUE(legacy.set(parent, std::chrono::minutes{5}, "check mchat"));
+    }
+
+    bool created = false;
+    std::vector<std::string> resumed;
+    WatchService service(
+        [](const SessionId&) { return std::shared_ptr<Agent>{}; },
+        [&created, monitor](const SessionId&, std::string_view) {
+            created = true;
+            return std::optional<SessionId>{monitor};
+        },
+        [&resumed](const SessionId& id) { resumed.push_back(id.value); }, path, logger, false);
+    service.resume_persisted();
+    EXPECT_TRUE(created);
+    const std::optional<WatchSpec> spec = service.get(parent);
+    ASSERT_TRUE(spec.has_value());
+    EXPECT_EQ(spec->session.value, monitor.value);
+    EXPECT_NE(std::find(resumed.begin(), resumed.end(), parent.value), resumed.end());
+    EXPECT_NE(std::find(resumed.begin(), resumed.end(), monitor.value), resumed.end());
 }
 
 TEST(WatchService, FiresOnlyWhenTheAgentIsIdle) {
@@ -239,7 +347,11 @@ protected:
           header_(root_header(workspace_.root, fresh_uuid())),
           service_(
               [](const SessionId&) { return std::shared_ptr<Agent>{}; },
-              workspace_.root / ".ymh" / "watches.json", logger_, false),
+              [this](const SessionId&, std::string_view) {
+                  return std::optional<SessionId>{monitor_};
+              },
+              WatchService::Resume{}, workspace_.root / ".ymh" / "watches.json", logger_,
+              false),
           tool_(make_watch_tool(service_)) {
         store_->create(header_);
         if (!store_->acquireLease(header_.id)) {
@@ -265,6 +377,7 @@ protected:
     ResourceGovernor                    governor_;
     StaticPermissionHandle              permission_{payload::PermissionDecisionKind::Allow};
     CallOutputSink                      output_{1u << 20, nullptr};
+    SessionId                           monitor_{"dddddddd-dddd-4ddd-8ddd-dddddddddddd"};
     WatchService                        service_;
     std::unique_ptr<Tool>               tool_;
 };
@@ -277,6 +390,7 @@ TEST_F(WatchToolTest, RegistersAndStops) {
 
     const std::optional<WatchSpec> stored = service_.get(header_.id);
     ASSERT_TRUE(stored.has_value());
+    EXPECT_EQ(stored->session.value, monitor_.value);
     EXPECT_EQ(stored->every, std::chrono::minutes{5});
     EXPECT_EQ(stored->prompt, "check mchat");
 
@@ -302,6 +416,7 @@ TEST(WatchTool, SchemaIsANonDestructiveControl) {
     ASSERT_TRUE(schema.input_schema.contains("properties"));
     EXPECT_TRUE(schema.input_schema["properties"].contains("every"));
     EXPECT_TRUE(schema.input_schema["properties"].contains("prompt"));
+    EXPECT_TRUE(schema.input_schema["properties"].contains("label"));
     EXPECT_TRUE(schema.input_schema["properties"].contains("stop"));
 }
 
