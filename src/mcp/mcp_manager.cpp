@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "ymh/config/config.hpp"
+#include "ymh/core/thread_name.hpp"
 #include "ymh/mcp/mcp_tool.hpp"
 #include "ymh/mcp/schema_translation.hpp"
 
@@ -19,8 +20,11 @@ namespace {
 
 std::string mcp_failure_reason(const McpError& error) {
     std::string text = error.what();
+    const std::string code{to_string(error.code())};
     if (text.empty()) {
-        text = "mcp failure: " + std::string{to_string(error.code())};
+        text = "mcp failure: " + code;
+    } else if (text.find(code) == std::string::npos) {
+        text = code + ": " + text;
     }
     return bound_mcp_reason(text);
 }
@@ -112,6 +116,7 @@ McpManager::McpManager(McpConfig               config,
         slot.config = server;
         slots_.push_back(std::move(slot));
     }
+    retry_thread_ = std::thread([this] { retryLoop(); });
 }
 
 McpManager::~McpManager() {
@@ -175,9 +180,19 @@ Event McpManager::makeStatusEventLocked(const ServerSlot& slot, std::string reas
 
 Event McpManager::setStateLocked(ServerSlot& slot, McpServerState state, std::string reason) {
     slot.state = state;
+    if (state == McpServerState::Failed) {
+        slot.reconnect_attempt += 1;
+        slot.next_backoff = compute_mcp_backoff(slot.reconnect_attempt, config_, 0.5);
+        slot.retry_at     = now_() + slot.next_backoff;
+    } else if (state == McpServerState::Ready || state == McpServerState::Degraded) {
+        slot.reconnect_attempt = 0;
+        slot.next_backoff      = std::chrono::milliseconds{0};
+        slot.retry_at          = now_();
+    }
     if (!reason.empty()) {
         slot.last_error = reason;
     }
+    retry_cv_.notify_all();
     return makeStatusEventLocked(slot, std::move(reason));
 }
 
@@ -386,26 +401,21 @@ Task<void> McpManager::refresh(McpServerId id, CancellationToken cancel) {
     std::shared_ptr<McpClient> client;
     {
         const std::lock_guard lock(mutex_);
-        ServerSlot* slot = findSlotLocked(id);
-        if (slot == nullptr || slot->client == nullptr) {
+        if (shutdown_) {
             return Task<void>{};
         }
-        config = slot->config;
-        client = slot->client;
+        ServerSlot* slot = findSlotLocked(id);
+        if (slot == nullptr || slot->client == nullptr || slot->refreshing) {
+            return Task<void>{};
+        }
+        slot->refreshing = true;
+        config           = slot->config;
+        client           = slot->client;
     }
     try {
         const McpServerState current = client->state();
         if (current != McpServerState::Ready && current != McpServerState::Degraded &&
             current != McpServerState::Stopped) {
-            {
-                const std::lock_guard lock(mutex_);
-                ServerSlot* slot = findSlotLocked(id);
-                if (slot != nullptr) {
-                    slot->reconnect_attempt += 1;
-                    slot->next_backoff =
-                        compute_mcp_backoff(slot->reconnect_attempt, config_, 0.5);
-                }
-            }
             client->shutdown(std::chrono::milliseconds{0}).get();
             client->start(cancel).get();
         }
@@ -414,9 +424,8 @@ Task<void> McpManager::refresh(McpServerId id, CancellationToken cancel) {
         {
             const std::lock_guard lock(mutex_);
             ServerSlot* slot = findSlotLocked(id);
-            if (slot != nullptr) {
+            if (slot != nullptr && !shutdown_) {
                 event = installToolsLocked(*slot, std::move(tools));
-                slot->reconnect_attempt = 0;
             }
         }
         if (event.has_value()) {
@@ -427,32 +436,87 @@ Task<void> McpManager::refresh(McpServerId id, CancellationToken cancel) {
         {
             const std::lock_guard lock(mutex_);
             ServerSlot* slot = findSlotLocked(id);
-            if (slot != nullptr) {
-                slot->last_error = mcp_failure_reason(error);
-                event = makeStatusEventLocked(*slot, slot->last_error);
+            if (slot != nullptr && !shutdown_) {
+                event = setStateLocked(*slot, McpServerState::Failed,
+                                       mcp_failure_reason(error));
             }
         }
         if (event.has_value()) {
             bus_.publish(std::move(*event));
         }
-        if (config.required) {
+        finishRefresh(id);
+        if (config.required && !shutdown_) {
             throw;
         }
+        return Task<void>{};
     } catch (const std::exception& error) {
         std::optional<Event> event;
         {
             const std::lock_guard lock(mutex_);
             ServerSlot* slot = findSlotLocked(id);
-            if (slot != nullptr) {
-                slot->last_error = mcp_failure_reason(error);
-                event = makeStatusEventLocked(*slot, slot->last_error);
+            if (slot != nullptr && !shutdown_) {
+                event = setStateLocked(*slot, McpServerState::Failed,
+                                       mcp_failure_reason(error));
             }
         }
         if (event.has_value()) {
             bus_.publish(std::move(*event));
         }
     }
+    finishRefresh(id);
     return Task<void>{};
+}
+
+void McpManager::finishRefresh(const McpServerId& id) {
+    {
+        const std::lock_guard lock(mutex_);
+        ServerSlot* slot = findSlotLocked(id);
+        if (slot != nullptr) {
+            slot->refreshing = false;
+        }
+    }
+    retry_cv_.notify_all();
+}
+
+void McpManager::retryLoop() {
+    set_current_thread_name("ymh-mcp-retry");
+    std::unique_lock lock(mutex_);
+    while (!retry_stop_) {
+        const auto now = now_();
+        std::optional<McpServerId> due;
+        auto                       wake_at = now + std::chrono::seconds{1};
+        for (ServerSlot& slot : slots_) {
+            if (slot.client == nullptr || slot.refreshing) {
+                continue;
+            }
+            const McpServerState client_state = slot.client->state();
+            const bool           failed =
+                client_state == McpServerState::Disconnected ||
+                client_state == McpServerState::Failed ||
+                slot.state == McpServerState::Failed;
+            if (!failed) {
+                continue;
+            }
+            if (slot.retry_at <= now) {
+                due = slot.config.id;
+                break;
+            }
+            if (slot.retry_at < wake_at) {
+                wake_at = slot.retry_at;
+            }
+        }
+        if (!due.has_value()) {
+            retry_cv_.wait_until(lock, wake_at,
+                                 [this] { return retry_stop_; });
+            continue;
+        }
+        lock.unlock();
+        try {
+            refresh(*due, retry_cancel_.token()).get();
+        } catch (const std::exception&) {
+        }
+        lock.lock();
+    }
 }
 
 Task<void> McpManager::shutdown(std::chrono::milliseconds grace) {
@@ -462,6 +526,12 @@ Task<void> McpManager::shutdown(std::chrono::milliseconds grace) {
             return Task<void>{};
         }
         shutdown_ = true;
+        retry_stop_ = true;
+    }
+    retry_cancel_.cancel();
+    retry_cv_.notify_all();
+    if (retry_thread_.joinable()) {
+        retry_thread_.join();
     }
     const std::size_t slot_count = slots_.size();
     for (std::size_t index = 0; index < slot_count; ++index) {

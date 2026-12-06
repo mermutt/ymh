@@ -5,14 +5,17 @@
 // about the registry, the bus, and the environment.
 
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "ymh/core/cancellation.hpp"
 #include "ymh/core/event_bus.hpp"
 #include "ymh/core/logger.hpp"
 #include "ymh/core/task.hpp"
@@ -76,6 +79,8 @@ private:
         McpServerState                            state{McpServerState::Disabled};
         std::uint32_t                             reconnect_attempt{0};
         std::chrono::milliseconds                 next_backoff{0};
+        McpClock::time_point                      retry_at{};
+        bool                                      refreshing{false};
         std::vector<std::string>                  skipped_tools;
         std::size_t                               tool_count{0};
         std::string                               last_error;
@@ -92,6 +97,8 @@ private:
     Event       makeStatusEventLocked(const ServerSlot& slot, std::string reason);
     Event       setStateLocked(ServerSlot& slot, McpServerState state, std::string reason);
     Event       installToolsLocked(ServerSlot& slot, std::vector<McpToolInfo> tools);
+    void        finishRefresh(const McpServerId& id);
+    void        retryLoop();
 
     McpConfig              config_;
     ToolConfig             tool_config_;
@@ -105,6 +112,14 @@ private:
     std::vector<ServerSlot> slots_;
     bool                   shutdown_ = false;
     std::uint64_t          status_sequence_ = 0;
+
+    // Periodic reconnect supervisor. A stdio server that dies (or hangs a call)
+    // is restarted on the configured backoff instead of staying Failed for the
+    // daemon's lifetime.
+    CancellationSource       retry_cancel_;
+    std::thread              retry_thread_;
+    std::condition_variable  retry_cv_;
+    bool                     retry_stop_ = false;
 
     // 18 §3.5 (C8): the sole synchronization for `slots_` and every
     // `ServerSlot` field. `mutable` because `statuses()` is const. Entry points

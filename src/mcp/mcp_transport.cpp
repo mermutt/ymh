@@ -123,6 +123,7 @@ StdioMcpTransport::~StdioMcpTransport() {
 
 bool StdioMcpTransport::openCaptureFd() {
     closeCaptureFd();
+    captured_stderr_.clear();
     if (log_child_stderr_) {
         const std::filesystem::path directory = environment_.root() / ".ymh" / "mcp";
         const std::filesystem::path path =
@@ -176,6 +177,9 @@ bool StdioMcpTransport::openCaptureFd() {
 
 void StdioMcpTransport::closeCaptureFd() {
     if (capture_fd_ >= 0) {
+        // Keep the last stderr tail available to failureContext() even though
+        // the descriptor is about to disappear.
+        captured_stderr_ = readCaptureTail();
         ::close(capture_fd_);
         capture_fd_ = -1;
     }
@@ -292,6 +296,33 @@ Task<void> StdioMcpTransport::close(std::chrono::milliseconds grace) {
     return Task<void>{};
 }
 
+std::string StdioMcpTransport::readCaptureTail() const {
+    if (capture_fd_ < 0) {
+        return captured_stderr_;
+    }
+    struct stat info {};
+    if (::fstat(capture_fd_, &info) != 0) {
+        return captured_stderr_;
+    }
+    constexpr std::uintmax_t kMaxCaptureScan = 64u * 1024u;
+    const auto               size            = static_cast<std::uintmax_t>(info.st_size);
+    std::uintmax_t           begin           = capture_offset_;
+    if (size > begin + kMaxCaptureScan) {
+        begin = size - kMaxCaptureScan;
+    }
+    if (begin >= size) {
+        return captured_stderr_;
+    }
+    std::string raw(static_cast<std::size_t>(size - begin), '\0');
+    const ssize_t count =
+        ::pread(capture_fd_, raw.data(), raw.size(), static_cast<off_t>(begin));
+    if (count <= 0) {
+        return captured_stderr_;
+    }
+    raw.resize(static_cast<std::size_t>(count));
+    return raw;
+}
+
 std::string StdioMcpTransport::failureContext() {
     std::string context;
     if (child_ != nullptr && !child_->reaped()) {
@@ -304,28 +335,15 @@ std::string StdioMcpTransport::failureContext() {
             }
         }
     }
-    if (capture_fd_ >= 0) {
-        struct stat info {};
-        if (::fstat(capture_fd_, &info) == 0) {
-            constexpr std::uintmax_t kMaxCaptureScan = 64u * 1024u;
-            const auto size = static_cast<std::uintmax_t>(info.st_size);
-            std::uintmax_t begin = capture_offset_;
-            if (size > begin + kMaxCaptureScan) {
-                begin = size - kMaxCaptureScan;
-            }
-            if (begin < size) {
-                std::string raw(static_cast<std::size_t>(size - begin), '\0');
-                const ssize_t count =
-                    ::pread(capture_fd_, raw.data(), raw.size(), static_cast<off_t>(begin));
-                if (count > 0) {
-                    raw.resize(static_cast<std::size_t>(count));
-                    if (!context.empty()) {
-                        context.push_back('\n');
-                    }
-                    context += raw;
-                }
-            }
+    const std::string stderr_tail = readCaptureTail();
+    if (!stderr_tail.empty()) {
+        if (!context.empty()) {
+            context.push_back('\n');
         }
+        context += stderr_tail;
+    }
+    if (captured_stderr_.empty() && !stderr_tail.empty()) {
+        captured_stderr_ = stderr_tail;
     }
     return bound_mcp_reason(context);
 }

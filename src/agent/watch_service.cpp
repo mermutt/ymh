@@ -425,15 +425,14 @@ void WatchService::resume_persisted() {
         specs.reserve(watches_.size());
         for (auto& [key, entry] : watches_) {
             (void)key;
-            // The daemon calls this after the host and permission resolver are
-            // ready; give every watch a fresh interval from that point so a
-            // slow startup cannot fire into a half-built host.
-            entry.next = now + entry.spec.every;
+            // Recover missed checks: a daemon restart should run the watch once
+            // promptly, then resume the normal interval. The host calls this
+            // after the transport and MCP wiring are ready.
+            entry.next = now;
             specs.push_back(entry.spec);
         }
         changed_ = true;
     }
-    cv_.notify_all();
 
     std::vector<SessionId> to_resume;
     for (const WatchSpec& spec : specs) {
@@ -471,6 +470,7 @@ void WatchService::resume_persisted() {
             logger_.warn("watch: cannot reopen " + session.value + ": " + error.what());
         }
     }
+    cv_.notify_all();
 }
 
 bool WatchService::persist_locked() const {

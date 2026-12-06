@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -135,6 +136,48 @@ TEST(WorkspaceRootsStore, WorkspaceIdMismatchIgnoresEverything) {
     const auto reader = open_file_grant_store(file, std::string{"ws-two"});
     EXPECT_TRUE(reader->load().empty());
     EXPECT_TRUE(reader->load_roots().empty());
+}
+
+TEST(WorkspaceRootsStore, MissingWorkspaceIdLoadsAndMigrates) {
+    TempDir                     temp;
+    const std::filesystem::path file = temp.path() / ".ymh" / "permissions.jsonc";
+    write_document(
+        file,
+        R"({"schema":"ymh.permissions/1","grants":[{"tool":"read_file","match":"literal","effect":"allow","id":"legacy-read"}],"roots":["/abs/one"]})");
+
+    const auto reader = open_file_grant_store(file, std::string{"ws-one"});
+    const std::vector<PolicyRule> grants = reader->load();
+    ASSERT_EQ(grants.size(), 1U);
+    EXPECT_EQ(grants.front().id, "legacy-read");
+    const std::vector<std::filesystem::path> roots = reader->load_roots();
+    ASSERT_EQ(roots.size(), 1U);
+    EXPECT_EQ(roots.front(), std::filesystem::path{"/abs/one"});
+
+    ASSERT_TRUE(reader->append_root("/abs/two"));
+    std::ifstream input{file, std::ios::binary};
+    ASSERT_TRUE(input);
+    const std::string body{std::istreambuf_iterator<char>(input),
+                           std::istreambuf_iterator<char>()};
+    EXPECT_NE(body.find("\"workspace_id\": \"ws-one\""), std::string::npos);
+
+    const auto other = open_file_grant_store(file, std::string{"ws-two"});
+    EXPECT_TRUE(other->load().empty());
+    EXPECT_TRUE(other->load_roots().empty());
+}
+
+TEST(WorkspaceRootsStore, PathScopedGrantLoads) {
+    TempDir                     temp;
+    const std::filesystem::path file = temp.path() / ".ymh" / "permissions.jsonc";
+    write_document(
+        file,
+        R"({"schema":"ymh.permissions/1","grants":[{"tool":"write_file","path":".ymh-watch/**","match":"literal","effect":"allow","id":"watch.state"}],"roots":[]})");
+
+    const auto store = open_file_grant_store(file, std::nullopt);
+    const std::vector<PolicyRule> grants = store->load();
+    ASSERT_EQ(grants.size(), 1U);
+    EXPECT_EQ(grants.front().tool, "write_file");
+    EXPECT_EQ(grants.front().path, ".ymh-watch/**");
+    EXPECT_EQ(grants.front().id, "watch.state");
 }
 
 TEST(WorkspaceRootsStore, MalformedRootsFailSafe) {

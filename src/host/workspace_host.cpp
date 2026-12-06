@@ -938,9 +938,8 @@ HostExitCode WorkspaceHost::Impl::startup() {
             return outcome.get();
         });
     // A persisted watch must resume its session with the resolver captured by
-    // the new agent; do it only after the broker wiring above.
-    runtime_->resume_watches();
-
+    // the new agent; do it only after the broker wiring above. The immediate
+    // first tick is deferred until the transport/host is ready below.
     HostIdentity identity;
     identity.workspace   = config_.workspace;
     identity.boot_id     = boot_id_;
@@ -1017,6 +1016,10 @@ HostExitCode WorkspaceHost::Impl::startup() {
     if (::lstat(config_.socket_path.c_str(), &socket_status) == 0) {
         own_socket_inode_ = socket_status.st_ino;
     }
+
+    // The host, transport, and permission resolver are ready: reopen watched
+    // monitors and fire their first check promptly.
+    runtime_->resume_watches();
 
     claim_.workspace   = config_.workspace;
     claim_.pid         = pid_;

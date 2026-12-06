@@ -271,8 +271,18 @@ public:
             }
             timeout = std::min(configured, *options.deadline);
         }
-        nlohmann::json response =
-            sendRequest("tools/call", std::move(params), timeout, cancel);
+        nlohmann::json response;
+        try {
+            response = sendRequest("tools/call", std::move(params), timeout, cancel);
+        } catch (const McpError& error) {
+            // A hung transport must not leave the client nominally Ready: the
+            // manager's retry supervisor restarts a Failed client on backoff.
+            if (error.code() == McpErrorCode::TransportClosed ||
+                error.code() == McpErrorCode::CallTimeout) {
+                fail();
+            }
+            throw;
+        }
         if (response.contains("error")) {
             throw McpError{McpErrorCode::RpcError, "tools/call returned an error"};
         }

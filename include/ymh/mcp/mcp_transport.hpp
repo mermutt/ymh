@@ -103,6 +103,7 @@ private:
     void notifyClose(McpDisconnectReason reason);
     void closeCaptureFd();
     bool openCaptureFd();
+    [[nodiscard]] std::string readCaptureTail() const;
 
     McpServerConfig                     config_;
     std::size_t                         max_frame_bytes_;
@@ -118,6 +119,7 @@ private:
     std::filesystem::path               capture_path_;
     int                                 capture_fd_{-1};
     std::uintmax_t                      capture_offset_{0};
+    std::string                         captured_stderr_;
     bool                                eof_ = false;
     bool                                close_notified_ = false;
 };

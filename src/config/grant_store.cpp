@@ -40,7 +40,7 @@ void log_skip(const std::filesystem::path& path, std::string_view reason) {
 }
 
 std::string derived_id(const PolicyRule& rule) {
-    return "grant:" + rule.tool + ":" + rule.command;
+    return "grant:" + rule.tool + ":" + rule.path + ":" + rule.command;
 }
 
 std::optional<std::string> read_file_text(const std::filesystem::path& path) {
@@ -72,9 +72,13 @@ bool valid_envelope(const Json& document, const std::optional<std::string>& expe
     }
     if (expected_id.has_value()) {
         const Json* workspace_id = member(document, "workspace_id");
-        if (workspace_id == nullptr || !workspace_id->is_string() ||
-            workspace_id->get<std::string>() != *expected_id) {
-            return false;
+        // A missing id is a legacy/manual document. The next mutate() writes
+        // the expected id; a present but different id is still rejected.
+        if (workspace_id != nullptr) {
+            if (!workspace_id->is_string() ||
+                workspace_id->get<std::string>() != *expected_id) {
+                return false;
+            }
         }
     }
     return true;
@@ -123,8 +127,8 @@ std::optional<std::vector<PolicyRule>> parse_grants(
         }
         for (auto it = entry.begin(); it != entry.end(); ++it) {
             const std::string_view key = it.key();
-            if (key != "tool" && key != "command" && key != "match" && key != "effect" &&
-                key != "id" && key != "root") {
+            if (key != "tool" && key != "path" && key != "command" && key != "match" &&
+                key != "effect" && key != "id" && key != "root") {
                 return std::nullopt;
             }
         }
@@ -138,11 +142,25 @@ std::optional<std::vector<PolicyRule>> parse_grants(
         if (rule.tool.find_first_of("*?[") != std::string::npos) {
             return std::nullopt;
         }
+        if (const Json* path = member(entry, "path"); path != nullptr) {
+            if (!path->is_string()) {
+                return std::nullopt;
+            }
+            rule.path = path->get<std::string>();
+            if (rule.path.empty()) {
+                return std::nullopt;
+            }
+        }
         if (const Json* command = member(entry, "command"); command != nullptr) {
             if (!command->is_string()) {
                 return std::nullopt;
             }
             rule.command = command->get<std::string>();
+        }
+        try {
+            validate_rule(rule.tool, rule.path, rule.command);
+        } catch (const PolicyConfigError&) {
+            return std::nullopt;
         }
         // 90-A15: a shell/terminal grant must be bounded; a path-tool grant
         // has no command dimension (the shipped `Always` shape is empty).
@@ -218,6 +236,9 @@ Json serialize_document(const std::vector<PolicyRule>&            rules,
     for (const PolicyRule& rule : rules) {
         Json entry;
         entry["tool"] = rule.tool;
+        if (!rule.path.empty()) {
+            entry["path"] = rule.path;
+        }
         if (!rule.command.empty()) {
             entry["command"] = rule.command;
         }

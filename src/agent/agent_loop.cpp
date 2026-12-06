@@ -1783,6 +1783,21 @@ void AgentLoop::runTurn() {
             state_ = AgentState::Idle;
             return;
         }
+        const bool all_tool_errors =
+            !scheduled.results.empty() &&
+            std::all_of(scheduled.results.begin(), scheduled.results.end(),
+                        [](const payload::ToolResult& result) {
+                            return result.outcome != payload::ToolOutcome::Ok;
+                        });
+        if (watch_turn && all_tool_errors) {
+            // A periodic check whose whole tool batch failed (timeout, closed
+            // transport, denied) is not evidence of a new message and must not
+            // trigger the corrective nudge or a second battery of calls.
+            session_.append(payload::TurnEnded{turn, response.finish});
+            state_ = AgentState::Idle;
+            noteTerminal();
+            return;
+        }
         ++segment_step;
         const bool action_novel =
             seen_actions.insert(action_signature(response.tool_calls)).second;
