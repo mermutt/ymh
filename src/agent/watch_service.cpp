@@ -409,6 +409,11 @@ std::vector<WatchSpec> WatchService::list() const {
     return result;
 }
 
+bool WatchService::has_watches() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return !watches_.empty();
+}
+
 void WatchService::resume_persisted() {
     if (!resume_) {
         return;

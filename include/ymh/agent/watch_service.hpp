@@ -97,6 +97,10 @@ public:
 
     [[nodiscard]] std::optional<WatchSpec> get(const SessionId& parent) const;
     [[nodiscard]] std::vector<WatchSpec>   list() const;
+    // True while at least one registration exists. The daemon treats this as a
+    // persistent owner interest so a watched workspace does not self-shutdown
+    // when the TUI is viewing another project.
+    [[nodiscard]] bool has_watches() const;
 
 private:
     struct Entry {

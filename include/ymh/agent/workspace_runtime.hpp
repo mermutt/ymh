@@ -180,6 +180,9 @@ public:
     // Reopen sessions that have a persisted watch. The daemon calls this after
     // installing the permission resolver; headless runtimes never call it.
     void resume_watches();
+    // True while a watch registration exists; the daemon owner watchdog keeps
+    // the workspace alive for it.
+    [[nodiscard]] bool has_watches() const;
     // 82-D11: the host-side durable-command registry `HostRuntime::invokeCommand`
     // resolves against. Reached only through this accessor.
     [[nodiscard]] CommandRegistry&      commands() noexcept;

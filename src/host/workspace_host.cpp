@@ -1325,8 +1325,13 @@ void WorkspaceHost::Impl::ownerWatchdogLoop() {
             const bool fresh = !ids.empty();
             publishOwnerSnapshot(
                 std::make_shared<const std::vector<SupervisorId>>(std::move(ids)));
+            // A registered watch is a persistent owner interest: the monitored
+            // workspace must stay alive while the user works in another
+            // project (or the TUI is detached). Explicit host.shutdown/SIGTERM
+            // still stops it.
+            const bool watched = runtime_ != nullptr && runtime_->has_watches();
 
-            if (live || fresh) {
+            if (live || fresh || watched) {
                 ownerless_since_.reset();
                 escalation_armed_.store(false);
                 continue;

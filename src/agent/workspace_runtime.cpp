@@ -927,6 +927,9 @@ void                  WorkspaceRuntime::resume_watches() {
         impl_->watch_service_->resume_persisted();
     }
 }
+bool WorkspaceRuntime::has_watches() const {
+    return impl_->watch_service_ != nullptr && impl_->watch_service_->has_watches();
+}
 CommandRegistry&      WorkspaceRuntime::commands() noexcept { return *impl_->commands_; }
 ToolRegistry&         WorkspaceRuntime::tools() noexcept { return impl_->tools_; }
 PermissionPolicy&     WorkspaceRuntime::policy() noexcept { return impl_->policy_; }

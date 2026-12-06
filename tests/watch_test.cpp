@@ -167,6 +167,7 @@ TEST(WatchService, PersistsAndRestores) {
         WatchService service([](const SessionId&) { return std::shared_ptr<Agent>{}; }, path,
                              logger, false);
         ASSERT_TRUE(service.set(session, std::chrono::minutes{5}, "  check mchat  "));
+        EXPECT_TRUE(service.has_watches());
         const std::optional<WatchSpec> stored = service.get(session);
         ASSERT_TRUE(stored.has_value());
         EXPECT_EQ(stored->prompt, "check mchat");
@@ -182,6 +183,7 @@ TEST(WatchService, PersistsAndRestores) {
         EXPECT_EQ(stored->prompt, "check mchat");
         EXPECT_TRUE(restored.clear(session));
         EXPECT_FALSE(restored.get(session).has_value());
+        EXPECT_FALSE(restored.has_watches());
         EXPECT_FALSE(restored.clear(session));
     }
 }

@@ -16,7 +16,9 @@
 #include <ctime>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -38,6 +40,7 @@
 
 #include "ymh/agent/message.hpp"
 #include "ymh/agent/prompt_images.hpp"
+#include "ymh/agent/watch_service.hpp"
 #include "ymh/cli/wiring.hpp"
 #include "ymh/llm/redaction.hpp"
 #include "ymh/registry/registry.hpp"
@@ -2497,6 +2500,32 @@ private:
         return spec;
     }
 
+    // A watched workspace is expected to stay alive even when the user is in
+    // another project. If its daemon died, the Dead link must spawn a
+    // replacement rather than retry the stale socket forever.
+    [[nodiscard]] bool workspace_has_persisted_watch(const WorkspaceId& workspace) const {
+        if (options_.registry == nullptr) {
+            return false;
+        }
+        try {
+            const std::optional<WorkspaceRecord> row = options_.registry->findById(workspace);
+            if (!row.has_value()) {
+                return false;
+            }
+            std::ifstream input{row->canonicalPath / ".ymh" / "watches.json",
+                                std::ios::binary};
+            if (!input) {
+                return false;
+            }
+            const std::string body{std::istreambuf_iterator<char>(input),
+                                   std::istreambuf_iterator<char>()};
+            const std::optional<std::vector<WatchSpec>> parsed = parse_watch_state(body);
+            return parsed.has_value() && !parsed->empty();
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+
     void on_scan(std::vector<SupervisorWorkspace> live) {
         enqueue([this, live = std::move(live)] {
             std::set<WorkspaceId> live_ids;
@@ -2627,6 +2656,17 @@ private:
                     const std::string& title =
                         it->second.title.empty() ? it->second.cwd : it->second.title;
                     push_notice("workspace " + title + ": " + detail);
+                }
+            }
+            if (state == SupervisorLinkState::Dead) {
+                const auto now = std::chrono::steady_clock::now();
+                auto&      last = last_dead_ensure_[workspace];
+                if (last.time_since_epoch().count() == 0 ||
+                    now - last >= std::chrono::seconds(5)) {
+                    last = now;
+                    if (workspace_has_persisted_watch(workspace)) {
+                        ensure_workspace_running(workspace, SessionId{});
+                    }
                 }
             }
             // 77-D3: a dropped link can never deliver ReplayComplete, so clear
@@ -5291,6 +5331,9 @@ private:
     std::map<WorkspaceId,
              std::pair<std::string, std::chrono::steady_clock::time_point>>
         last_link_notice_;
+    // Coalesces auto-respawn attempts for a watched workspace whose daemon
+    // died, so a reconnect storm does not spawn a daemon per attempt.
+    std::map<WorkspaceId, std::chrono::steady_clock::time_point> last_dead_ensure_;
     std::map<WorkspaceId, std::unique_ptr<SupervisorConnection>> connections_;
     // 58-I22/A5: the children the view currently tracks, each mapped to the
     // workspace it was materialized in (recorded at track time, so a drop after
