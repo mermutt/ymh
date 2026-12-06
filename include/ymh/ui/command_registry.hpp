@@ -44,7 +44,7 @@ struct CommandContext {
     std::function<void(bool active, const std::string& message)> plan_mode;
     // 18 §4.1: opens the read-only context overlay for the active session.
     std::function<void()> context;
-    // 22 §4.3/§4.6 (S2): opens the History catalog overlay (`/sessions`).
+    // 22 §4.3/§4.6 (S2): opens the History catalog overlay (`/resume`).
     std::function<void()> sessions;
     // 78-D1/D2: branches the focused session into a new independent session in
     // the same workspace daemon. `args` is the trimmed command-line tail: empty,

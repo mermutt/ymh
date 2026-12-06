@@ -451,7 +451,7 @@ struct SessionUiState {
     std::optional<std::chrono::steady_clock::time_point> composer_input_at;
 
     // 58-D7: true for a materialized viewed-child state. Such a state is never a
-    // `SessionCell` and never appears in the Live switcher or `/sessions`.
+    // `SessionCell` and never appears in the Live switcher or `/resume`.
     bool subagent = false;
 
     AgentState agent_state = AgentState::Idle;
@@ -759,7 +759,13 @@ struct DashboardModel {
     UiMode                    prev_mode = UiMode::Conversation;
     EscArm                    exit_arm = EscArm::Disarmed;
     std::optional<std::chrono::steady_clock::time_point> exit_armed_at;
-    std::set<DashboardGroup>  collapsed;
+    // 51-D4.3 parity: the dashboard's own double-Ctrl+D delete arm. It is bound
+    // to the exact workspace+session row captured on the first press, so a
+    // cursor move or a catalog rebuild that removes the row disarms it.
+    EscArm                    delete_arm = EscArm::Disarmed;
+    std::optional<std::chrono::steady_clock::time_point> delete_armed_at;
+    std::optional<SwitcherCursor>                        delete_target;
+    std::set<DashboardGroup>                             collapsed;
 
     // 81-D2: `open` is the public base-selector flag (chain R). The snapshot
     // initializer is `begin_snapshot` -- C++ forbids a data member and a member
@@ -774,6 +780,7 @@ struct DashboardModel {
     void moveHome();
     void moveEnd();
     void toggle_collapse();
+    void disarm_delete();
     [[nodiscard]] DashboardCounts counts() const;
 
 private:
@@ -885,7 +892,7 @@ struct ContextOverlayModel {
     std::string     note;
 };
 
-// 22 §4.6 (S2): the last delivered catalog snapshot, projected for `/sessions`.
+// 22 §4.6 (S2): the last delivered catalog snapshot, projected for `/resume`.
 // `nowMs` is additive (Wave C): the UI-thread wall clock at store time, so the
 // pure renderer can derive the per-session relative update without reading a
 // clock (10 U3/D16). 57-D1 removed the footer's `captured <relative> ago` label

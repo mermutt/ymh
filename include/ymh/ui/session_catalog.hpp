@@ -2,7 +2,7 @@
 
 // Stored-session catalog reader (22-switcher-sessions-errata.md §4, S2).
 //
-// The `/sessions` surface lists every *stored* session for every *registered*
+// The `/resume` surface lists every *stored* session for every *registered*
 // workspace, read from disk (`<workspace>/.ymh/sessions/`) — no daemon is
 // required. The reader owns one worker thread and delivers immutable
 // `SessionCatalogSnapshot`s to the UI thread through a `Sink`; the UI thread
@@ -73,7 +73,7 @@ struct SessionCatalogSnapshot {
 //
 // 23 §6.2 (23-D31): `include_unprompted` defaults to **true**, so the shared
 // helper stays unfiltered for the `--resume` resolver (`src/cli/cli.cpp:380`).
-// Only the `/sessions` catalog consumer passes `false` to hide unprompted root
+// Only the `/resume` catalog consumer passes `false` to hide unprompted root
 // headers; explicit-id surfaces (`--resume`/`show`/`replay`/`fork`) are
 // unaffected.
 [[nodiscard]] WorkspaceHistory read_workspace_history(const WorkspaceRecord& record, bool live,

@@ -124,7 +124,7 @@ WorkspaceHistory read_workspace_history(const WorkspaceRecord& record, bool live
         const std::unique_ptr<SessionPersistence> store = SessionPersistence::openReadOnly(config);
         for (const SessionHeader& header : store->list()) {
             // 23 §6.1/§6.2: the filter is applied here only when the caller (the
-            // `/sessions` catalog consumer) asks for it; the default keeps the
+            // `/resume` catalog consumer) asks for it; the default keeps the
             // `--resume` resolver able to find a hidden unprompted id.
             if (!include_unprompted && header.kind == SessionKind::Root &&
                 store->isUnprompted(header.id)) {
@@ -164,7 +164,7 @@ WorkspaceCatalogSource registry_catalog_source(WorkspaceRegistry& registry) {
         return registry.probeLiveness(id) == HostLiveness::Live;
     };
     source.read = [](const WorkspaceRecord& record, bool live) {
-        // 23 §6.1/23-D31: the `/sessions` catalog consumer hides unprompted root
+        // 23 §6.1/23-D31: the `/resume` catalog consumer hides unprompted root
         // headers; every other caller keeps the unfiltered default.
         return read_workspace_history(record, live, false);
     };

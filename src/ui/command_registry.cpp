@@ -245,12 +245,13 @@ CommandRegistry CommandRegistry::builtin() {
             }
         }});
     registry.add(Command{
-        "sessions", "list stored sessions for every workspace",
+        "resume", "resume a stored session for any workspace",
         [](CommandContext& context, const std::string&) {
             if (context.sessions) {
                 context.sessions();
             }
-        }});
+        },
+        {"sessions"}});
     registry.add(Command{
         "sandbox", "show or change the sandbox and approval policy",
         [](CommandContext& context, const std::string& args) {

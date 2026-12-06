@@ -2137,6 +2137,7 @@ struct DashboardLine {
     DashboardGroup group = DashboardGroup::Completed;
     bool           header = false;
     bool           cursor = false;
+    bool           armed = false;
 };
 
 Element render_dashboard(const UiModel& model, TerminalSize size, const Theme& theme) {
@@ -2178,8 +2179,15 @@ Element render_dashboard(const UiModel& model, TerminalSize size, const Theme& t
             continue;
         }
         for (const std::size_t index : indices) {
-            logical.push_back({dashboard_row_text(model, dashboard.rows[index], narrow), group,
-                               false, index == dashboard.cursor});
+            const DashboardRow& row = dashboard.rows[index];
+            const bool armed =
+                dashboard.delete_arm == EscArm::Armed &&
+                dashboard.delete_target.has_value() &&
+                dashboard.delete_target->session.has_value() &&
+                dashboard.delete_target->workspace == row.workspace &&
+                *dashboard.delete_target->session == row.session;
+            logical.push_back({dashboard_row_text(model, row, narrow), group, false,
+                               index == dashboard.cursor, armed});
         }
     }
 
@@ -2224,6 +2232,13 @@ Element render_dashboard(const UiModel& model, TerminalSize size, const Theme& t
         }
         if (logical[index].cursor) {
             line = std::move(line) | ftxui::inverted;
+        }
+        if (logical[index].armed) {
+            Elements cells;
+            cells.push_back(std::move(line));
+            cells.push_back(ftxui::text(" "));
+            cells.push_back(delete_confirm_badge(theme));
+            line = ftxui::hbox(std::move(cells));
         }
         list.push_back(std::move(line));
     }

@@ -35,6 +35,8 @@ add_executable(ymh_file_store_tests
     permission_broker_roots_test.cpp
     notify_test.cpp
     watch_test.cpp
+    command_registry_test.cpp
+    dashboard_test.cpp
 )
 
 target_include_directories(ymh_file_store_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -52,6 +54,7 @@ target_link_libraries(ymh_file_store_tests
         ymh::config
         ymh::agent
         ymh::runtime
+        ymh::ui
         ymh::llm
         ymh::transport
         ymh::core

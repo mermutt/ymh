@@ -1,0 +1,218 @@
+// The Ctrl+S / ArrowLeft dashboard is ymh's Claude Code-style agent view. This
+// drives the real key handlers through the additive `SupervisorHarness` seam:
+// Ctrl+D must arm on the first press, confirm on the second, and delete the
+// highlighted live session through its daemon.
+
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <ftxui/component/event.hpp>
+#include <nlohmann/json.hpp>
+
+#include "ymh/registry/registry.hpp"
+#include "ymh/transport/protocol.hpp"
+#include "ymh/ui/session_catalog.hpp"
+#include "ymh/ui/supervisor_harness.hpp"
+#include "ymh/ui/ui_model.hpp"
+
+namespace {
+
+using namespace ymh;
+using namespace ymh::ui;
+using namespace std::chrono_literals;
+
+class TempDir {
+public:
+    TempDir() {
+        static std::uint64_t counter = 0;
+        const std::int64_t   stamp =
+            std::chrono::steady_clock::now().time_since_epoch().count();
+        path_ = std::filesystem::temp_directory_path() /
+                ("ymh-dashboard-" + std::to_string(stamp) + "-" +
+                 std::to_string(++counter));
+        std::filesystem::create_directories(path_);
+    }
+    ~TempDir() {
+        std::error_code error;
+        std::filesystem::remove_all(path_, error);
+    }
+
+    TempDir(const TempDir&)            = delete;
+    TempDir& operator=(const TempDir&) = delete;
+
+    [[nodiscard]] const std::filesystem::path& path() const { return path_; }
+
+private:
+    std::filesystem::path path_;
+};
+
+AttachIdentity test_identity() {
+    return AttachIdentity{protocol::ClientInstanceId{"dashboard-ui"},
+                          protocol::ClientRole::Supervisor};
+}
+
+RegistryConfig registry_config(const std::filesystem::path& root) {
+    RegistryConfig config;
+    config.db_path             = root / ".state" / "ymh" / "registry.db";
+    config.lock_path           = root / ".state" / "ymh" / "registry.lock";
+    config.workspace_roots     = {};
+    config.lock_retry_budget   = 200ms;
+    config.lock_retry_interval = 5ms;
+    return config;
+}
+
+SupervisorWorkspace spec_for(const WorkspaceRecord& record, std::string boot_id) {
+    SupervisorWorkspace spec;
+    spec.id          = record.id;
+    spec.cwd         = record.canonicalPath.string();
+    spec.title       = record.displayTitle;
+    spec.socket_path = (record.canonicalPath / ".ymh" / "host.sock").string();
+    spec.boot_id     = std::move(boot_id);
+    return spec;
+}
+
+WorkspaceModel live_workspace(const WorkspaceId& id, const std::string& title) {
+    WorkspaceModel workspace;
+    workspace.id           = id;
+    workspace.title        = title;
+    workspace.cwd          = "/" + id.value;
+    workspace.daemonStatus = DaemonStatus::Attached;
+    workspace.live         = true;
+    return workspace;
+}
+
+SessionCell cell(const SessionId& id) {
+    SessionCell session;
+    session.id = id;
+    return session;
+}
+
+SessionHistoryEntry entry(const SessionId& id) {
+    SessionHistoryEntry record;
+    record.id        = id;
+    record.title     = id.value;
+    record.kind      = "root";
+    record.model     = "m";
+    record.updatedAt = 1;
+    return record;
+}
+
+WorkspaceHistory history(const WorkspaceId& workspace, const std::vector<SessionId>& sessions) {
+    WorkspaceHistory record;
+    record.id            = workspace;
+    record.title         = workspace.value;
+    record.canonicalPath = "/" + workspace.value;
+    record.live          = true;
+    for (const SessionId& session : sessions) {
+        record.sessions.push_back(entry(session));
+    }
+    return record;
+}
+
+void seed_loaded_catalog(UiModel& model, std::vector<WorkspaceHistory> histories) {
+    model.catalog.workspaces = std::move(histories);
+    model.catalog.loaded     = true;
+    model.catalog.generation = 1;
+}
+
+void drain_fully(SupervisorHarness& harness, int times = 4) {
+    for (int index = 0; index < times; ++index) {
+        harness.drain_actions();
+    }
+}
+
+// A live workspace with two sessions, backed by a stopped-but-attached
+// connection so the dashboard delete path runs without a real daemon.
+struct DashboardFixture {
+    explicit DashboardFixture(const std::string& name)
+        : root(), registry(WorkspaceRegistry::open(registry_config(root.path()))) {
+        std::filesystem::create_directories(root.path() / "ws");
+        row       = registry->registerWorkspace(root.path() / "ws", name);
+        workspace = row.id;
+
+        SupervisorRunOptions options;
+        options.registry = registry.get();
+        options.identity = test_identity();
+        harness          = make_supervisor_harness(std::move(options));
+
+        WorkspaceModel model = live_workspace(workspace, name);
+        model.sessions.push_back(cell(kS1));
+        model.sessions.push_back(cell(kS2));
+        harness->seed_active_workspace(model);
+        harness->activate_session(workspace, kS1);
+
+        harness->on_scan({spec_for(row, "boot-a")});
+        drain_fully(*harness);
+        harness->drop_connection(workspace);
+        harness->install_session_list_reply(nlohmann::json::array(), 0);
+        harness->on_link_state(workspace, SupervisorLinkState::Attached, "test");
+        drain_fully(*harness);
+
+        seed_loaded_catalog(harness->mutable_model(), {history(workspace, {kS1, kS2})});
+    }
+
+    static const SessionId kS1;
+    static const SessionId kS2;
+
+    TempDir                            root;
+    std::unique_ptr<WorkspaceRegistry> registry;
+    WorkspaceRecord                    row;
+    WorkspaceId                        workspace;
+    std::unique_ptr<SupervisorHarness> harness;
+};
+
+const SessionId DashboardFixture::kS1{"s1"};
+const SessionId DashboardFixture::kS2{"s2"};
+
+TEST(Dashboard, CtrlSOpensAndCtrlDArmsDeleteOnFirstPress) {
+    DashboardFixture fixture("ymh-dashboard-arm");
+
+    ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::CtrlS));
+    drain_fully(*fixture.harness);
+    ASSERT_EQ(fixture.harness->model().mode, UiMode::Dashboard);
+    ASSERT_EQ(fixture.harness->model().dashboard.rows.size(), 2U);
+    EXPECT_EQ(fixture.harness->model().dashboard.rows[0].session, DashboardFixture::kS1);
+
+    ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::CtrlD));
+    EXPECT_EQ(fixture.harness->model().dashboard.delete_arm, EscArm::Armed);
+    ASSERT_TRUE(fixture.harness->model().dashboard.delete_target.has_value());
+    EXPECT_EQ(*fixture.harness->model().dashboard.delete_target->session,
+              DashboardFixture::kS1);
+    EXPECT_EQ(fixture.harness->submitted_count("session.delete"), 0U);
+
+    // A cursor move disarms, exactly like the /resume popup.
+    ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::ArrowDown));
+    EXPECT_EQ(fixture.harness->model().dashboard.delete_arm, EscArm::Disarmed);
+    EXPECT_FALSE(fixture.harness->model().dashboard.delete_target.has_value());
+    drain_fully(*fixture.harness);
+    EXPECT_EQ(fixture.harness->submitted_count("session.delete"), 0U);
+}
+
+TEST(Dashboard, CtrlDConfirmsAndDeletesTheLiveSession) {
+    DashboardFixture fixture("ymh-dashboard-delete");
+    fixture.harness->install_method_reply(std::string(protocol::method::kSessionDelete),
+                                          nlohmann::json::object(), 0);
+
+    ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::CtrlS));
+    drain_fully(*fixture.harness);
+    ASSERT_EQ(fixture.harness->model().mode, UiMode::Dashboard);
+
+    ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::CtrlD));
+    ASSERT_EQ(fixture.harness->model().dashboard.delete_arm, EscArm::Armed);
+    ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::CtrlD));
+    drain_fully(*fixture.harness);
+
+    EXPECT_EQ(fixture.harness->model().dashboard.delete_arm, EscArm::Disarmed);
+    EXPECT_EQ(fixture.harness->submitted_count("session.delete"), 1U);
+    EXPECT_EQ(fixture.harness->model().dashboard.rows.size(), 1U);
+    EXPECT_EQ(fixture.harness->model().dashboard.rows[0].session, DashboardFixture::kS2);
+}
+
+} // namespace

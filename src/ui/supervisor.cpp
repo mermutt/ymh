@@ -1142,7 +1142,7 @@ private:
 
     // 22 §4.2 (S2): one owned worker reads every registered workspace's
     // `sessions.db` and posts immutable snapshots back to the UI thread through
-    // `enqueue`. Requires a registry; without one `/sessions` has no source.
+    // `enqueue`. Requires a registry; without one `/resume` has no source.
     void start_catalog() {
         if (options_.registry == nullptr) {
             return;
@@ -1194,7 +1194,7 @@ private:
         model_.dirty.markAggregate();
     }
 
-    // 22 §4.3 (S2): `/sessions` opens the History source and requests an
+    // 22 §4.3 (S2): `/resume` opens the History source and requests an
     // immediate rebuild. The loading placeholder shows until the first snapshot.
     void open_sessions() {
         model_.switcher.source = SwitcherSource::History;
@@ -1395,6 +1395,19 @@ private:
             now - *dashboard.exit_armed_at >= kEscArmTimeout) {
             disarm_dashboard_exit();
         }
+        if (dashboard.delete_arm == EscArm::Armed && dashboard.delete_armed_at.has_value() &&
+            now - *dashboard.delete_armed_at >= kEscArmTimeout) {
+            dashboard.disarm_delete();
+        }
+        if (event == ftxui::Event::CtrlD) {
+            // 51-D4.2 parity: Ctrl+D deletes the highlighted live session with
+            // the same two-press arm as the /resume History popup.
+            return handle_dashboard_delete();
+        }
+        // Any other key disarms a pending delete, exactly like the popup.
+        if (dashboard.delete_arm == EscArm::Armed) {
+            dashboard.disarm_delete();
+        }
         if (event == ftxui::Event::Escape) {
             close_dashboard();
             return true;
@@ -1442,6 +1455,35 @@ private:
             // 57-I10 parity: Ctrl+Q (and every other key) is a consumed no-op.
             disarm_dashboard_exit();
         }
+        model_.dirty.markAggregate();
+        return true;
+    }
+
+    // 51-D4.2 parity for the dashboard: the first Ctrl+D arms the highlighted
+    // live session, a second press within `kEscArmTimeout` and with the cursor
+    // still on the same row deletes it through its daemon. The delete itself
+    // reuses the History path, so the RPC, refusal text, and repair are shared.
+    bool handle_dashboard_delete() {
+        DashboardModel& dashboard = model_.dashboard;
+        if (dashboard.cursor >= dashboard.rows.size()) {
+            return true;
+        }
+        const DashboardRow& row = dashboard.rows[dashboard.cursor];
+        const SwitcherCursor target{row.workspace, row.session};
+        const auto           now = std::chrono::steady_clock::now();
+        const bool           expired =
+            dashboard.delete_armed_at.has_value() &&
+            now - *dashboard.delete_armed_at >= kEscArmTimeout;
+        if (dashboard.delete_arm == EscArm::Armed && !expired &&
+            dashboard.delete_target.has_value() && *dashboard.delete_target == target) {
+            dashboard.disarm_delete();
+            delete_highlighted_session(target);
+            model_.dirty.markAggregate();
+            return true;
+        }
+        dashboard.delete_arm      = EscArm::Armed;
+        dashboard.delete_armed_at = now;
+        dashboard.delete_target   = target;
         model_.dirty.markAggregate();
         return true;
     }
@@ -1844,7 +1886,7 @@ private:
         }
     }
 
-    // The stored header's model (the value `/sessions` shows), falling back to
+    // The stored header's model (the value `/resume` shows), falling back to
     // the effective config model when the catalog has not delivered the row yet.
     std::string stored_session_model(const WorkspaceId& workspace,
                                      const SessionId& session) const {
@@ -1968,7 +2010,7 @@ private:
     }
 
     // 77-D3: the label for the opening placeholder. Prefers the modeled
-    // SessionCell title, then the `/sessions` catalog entry title, then the raw
+    // SessionCell title, then the `/resume` catalog entry title, then the raw
     // SessionId. Always non-empty.
     std::string opening_title(const WorkspaceId& workspace,
                               const SessionId& session) const {
@@ -4266,7 +4308,7 @@ private:
                 }
                 for (const SessionNode& session : node.sessions) {
                     if (session.id == *cursor.session && session.kind == "subagent") {
-                        // 58-E20/58-D7: a child is never resumed from `/sessions`.
+                        // 58-E20/58-D7: a child is never resumed from `/resume`.
                         push_notice("subagent sessions are viewed from their parent (/subagents)");
                         return;
                     }
@@ -5436,7 +5478,7 @@ private:
     // 77-D3/N1: the last time the timer posted an expiry task (timer thread in
     // production, the UI thread in the `opening_expiry_tick` test seam).
     std::chrono::steady_clock::time_point last_opening_post{};
-    // RB-18: true while the `/sessions` History overlay is open. Read by the
+    // RB-18: true while the `/resume` History overlay is open. Read by the
     // catalog worker so it keeps delivering snapshots (fresh relative ages) only
     // while they are on screen; closed, unchanged snapshots are dropped.
     std::atomic<bool> catalog_visible_{false};

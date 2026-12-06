@@ -61,7 +61,7 @@ struct SupervisorRunOptions {
     MonotonicClock     monotonic_clock{default_monotonic_clock()};
     WallClockReader    wall_clock{default_wall_clock()};
 
-    // 22 §4.2 (S2): the `/sessions` catalog rebuild cadence. Tests shrink it.
+    // 22 §4.2 (S2): the `/resume` catalog rebuild cadence. Tests shrink it.
     std::chrono::milliseconds catalog_refresh_interval{15'000};
 
     // 22 §5.1 (S3): documentation of the lazy-spawn bound. The actual deadline
