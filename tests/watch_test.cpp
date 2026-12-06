@@ -308,6 +308,39 @@ TEST(WatchService, MigratesLegacyWatchOnStartup) {
     EXPECT_NE(std::find(resumed.begin(), resumed.end(), monitor.value), resumed.end());
 }
 
+TEST(WatchService, ResumesAndFiresTheFirstCheckImmediately) {
+    TempWorkspace workspace;
+    NullLogger    logger;
+    const auto    path = workspace.root / ".ymh" / "watches.json";
+    const SessionId parent{"eeeeeeee-9999-4eee-8eee-eeeeeeeeeeee"};
+    const SessionId monitor{"ffffffff-9999-4fff-8fff-ffffffffffff"};
+
+    {
+        WatchService legacy([](const SessionId&) { return std::shared_ptr<Agent>{}; }, path,
+                            logger, false);
+        ASSERT_TRUE(legacy.set(parent, std::chrono::minutes{5}, "check mchat"));
+    }
+
+    auto         agent = std::make_shared<FakeAgent>(monitor);
+    WatchService restored(
+        [agent, monitor](const SessionId& id) -> std::shared_ptr<Agent> {
+            return id.value == monitor.value ? std::static_pointer_cast<Agent>(agent)
+                                             : std::shared_ptr<Agent>{};
+        },
+        [monitor](const SessionId&, std::string_view) {
+            return std::optional<SessionId>{monitor};
+        },
+        [](const SessionId&) {}, path, logger, false);
+    restored.resume_persisted();
+    EXPECT_TRUE(restored.get(parent).has_value());
+    EXPECT_EQ(restored.get(parent)->session.value, monitor.value);
+
+    // resume_persisted made the first tick due immediately; no interval wait.
+    restored.tick(std::chrono::steady_clock::now());
+    ASSERT_EQ(agent->sent().size(), 1U);
+    EXPECT_EQ(first_text(agent->sent().front()), "check mchat");
+}
+
 TEST(WatchService, FiresOnlyWhenTheAgentIsIdle) {
     TempWorkspace workspace;
     NullLogger    logger;
