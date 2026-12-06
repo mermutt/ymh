@@ -168,18 +168,6 @@ CommandRegistry CommandRegistry::builtin() {
             }
         }});
     registry.add(Command{
-        "clear-view", "clear the rendered transcript without starting a new session",
-        [](CommandContext& context, const std::string&) {
-            if (context.session == nullptr) {
-                return;
-            }
-            context.session->conversation.entries.clear();
-            context.session->conversation.by_message.clear();
-            context.session->conversation.by_reasoning_message.clear();
-            context.session->scroll.toBottom();
-            context.model.dirty.mark(context.session->id, UiDirtyFlag::Conversation);
-        }});
-    registry.add(Command{
         "model", "pick or set the model",
         [](CommandContext& context, const std::string& args) {
             if (args.empty()) {
