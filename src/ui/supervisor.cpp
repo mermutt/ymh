@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <cctype>
 #include <condition_variable>
 #include <csignal>
 #include <cstddef>
@@ -42,13 +43,17 @@
 #include "ymh/agent/prompt_images.hpp"
 #include "ymh/agent/watch_service.hpp"
 #include "ymh/cli/wiring.hpp"
+#include "ymh/execution/output.hpp"
+#include "ymh/execution/process.hpp"
 #include "ymh/llm/redaction.hpp"
 #include "ymh/registry/registry.hpp"
 #include "ymh/session/events.hpp"
 #include "ymh/session/session_persistence.hpp"
 #include "ymh/transport/protocol.hpp"
 #include "ymh/ui/command_registry.hpp"
+#include "ymh/ui/composer_text.hpp"
 #include "ymh/ui/context_request.hpp"
+#include "ymh/ui/permission_mode.hpp"
 #include "ymh/ui/session_catalog.hpp"
 #include "ymh/ui/session_export.hpp"
 #include "ymh/ui/status_format.hpp"
@@ -84,6 +89,32 @@ constexpr std::chrono::milliseconds kModalTailWindow{25};
 constexpr std::chrono::milliseconds kExitQueryMargin{500};
 constexpr std::chrono::milliseconds kOwnershipRetryInterval{100};
 constexpr int kContextScrollPage = 6;
+// `@` completion is a cached, bounded workspace walk. Heavy generated trees are
+// skipped so the first mention cannot stall the composer on a large checkout.
+constexpr std::size_t kMentionIndexLimit = 20'000;
+constexpr std::size_t kMentionHintLimit  = 8;
+constexpr std::chrono::milliseconds kUserShellTimeout{120'000};
+constexpr std::size_t kUserShellOutputLimit = 8u * 1024u;
+
+struct MentionFile {
+    std::string path;       // '/'-separated, workspace-relative
+    bool        directory = false;
+};
+
+bool skip_mention_directory(std::string_view name) {
+    return name == ".git" || name == ".ymh" || name == "node_modules" ||
+           name == ".cache" || name == ".venv" || name == "venv" ||
+           name == "__pycache__" || name == ".idea" || name == ".vscode" ||
+           name == "target" || name == "dist" || name == "build" ||
+           name.rfind("build-", 0) == 0;
+}
+
+std::string ascii_lower(std::string text) {
+    for (char& c : text) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return text;
+}
 
 // 66-D3: bracketed-paste reassembly. The terminal wraps a paste in
 // `ESC [ 200 ~` … `ESC [ 201 ~`; FTXUI (no native support) delivers the two
@@ -561,6 +592,15 @@ public:
             }
         }
         image_fetches_.clear();
+        // `!command` workers own a daemon-independent /bin/sh process. Cancel
+        // first so the process group is signalled, then join before teardown.
+        shell_cancel_.cancel();
+        for (std::thread& worker : shell_workers_) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+        shell_workers_.clear();
         // 22 §4.2 (SW26, MEDIUM-2): stop+join the catalog worker first, before
         // any member teardown. Its sink calls `enqueue`, which locks
         // `action_mutex_` and reads `screen_`; letting it outlive them would be
@@ -639,8 +679,115 @@ public:
         return run_loop();
     }
 
+    // Claude Code-style `!command` shell mode. The command runs in the TUI
+    // process (outside the daemon tool sandbox, like Claude Code's user shell);
+    // its bounded output is then handed to the agent as one prompt so it can
+    // respond in the same turn.
+    void submit_shell(const std::string& command) {
+        WorkspaceModel* workspace = model_.activeWorkspace();
+        SessionUiState* state =
+            workspace != nullptr ? model_.session(workspace->activeSessionId()) : nullptr;
+        if (workspace == nullptr || state == nullptr) {
+            push_notice("shell: no active session");
+            model_.dirty.markAggregate();
+            return;
+        }
+        const WorkspaceId id      = workspace->id;
+        const SessionId   session = state->id;
+        std::filesystem::path cwd;
+        if (!workspace->cwd.empty()) {
+            cwd = workspace->cwd;
+        } else {
+            std::error_code error;
+            cwd = std::filesystem::current_path(error);
+        }
+
+        state->input.push_history("!" + command);
+        state->input.draft.clear();
+        state->input.cursor = 0;
+        state->input.saved_draft.clear();
+        state->input.clear_paste_chips();
+        state->command_hints.clear();
+        state->mention_hints.clear();
+        state->command_hint_selected = 0;
+        state->mention_hint_selected = 0;
+        model_.dirty.mark(session, UiDirtyFlag::Input);
+        std::string notice = "shell (outside sandbox): running !";
+        notice += command.size() > 60 ? command.substr(0, 60) + "..." : command;
+        push_notice(std::move(notice));
+        model_.dirty.markAggregate();
+
+        shell_workers_.emplace_back(
+            [this, id, session, command, cwd] {
+                OutputRing   ring{64u * 1024u};
+                RingOutputSink sink{ring};
+                ProcessRequest request;
+                request.executable = "/bin/sh";
+                request.argv       = {"/bin/sh", "-lc", command};
+                request.cwd        = cwd;
+                request.timeout    = kUserShellTimeout;
+                request.capture_stdout = true;
+                request.capture_stderr = true;
+                request.sink           = &sink;
+
+                ProcessResult result;
+                std::string   failure;
+                try {
+                    result = LocalProcessService{}.run(request, shell_cancel_.token()).get();
+                } catch (const std::exception& error) {
+                    failure = error.what();
+                }
+                if (shell_cancel_.cancelled()) {
+                    return;
+                }
+                const std::string output = ring.tail(kUserShellOutputLimit);
+                enqueue([this, id, session, command, failure = std::move(failure),
+                         result, output = std::move(output)]() mutable {
+                    if (model_.workspaces.count(id) == 0 ||
+                        model_.session(session) == nullptr) {
+                        return;
+                    }
+                    std::string prompt =
+                        "The user ran this shell command in the TUI (outside the daemon "
+                        "sandbox):\n! " +
+                        command + "\n";
+                    if (!failure.empty()) {
+                        prompt += "Spawn/run error: " + failure + "\n";
+                    } else if (result.timed_out) {
+                        prompt += "Status: timed out\n";
+                    } else if (result.signalled) {
+                        prompt += "Status: killed by signal " +
+                                  std::to_string(result.signal) + "\n";
+                    } else {
+                        prompt += "Exit: " + std::to_string(result.exit_code) + "\n";
+                    }
+                    prompt += "Output:\n";
+                    prompt += output.empty() ? "(no output)" : output;
+                    submit_to(id, std::string(protocol::method::kAgentPrompt),
+                              nlohmann::json{{"session", session.value},
+                                             {"message", std::move(prompt)}},
+                              [this](SupervisorReply reply) {
+                                  if (reply.ok) {
+                                      return;
+                                  }
+                                  enqueue([this, error = reply.error] {
+                                      push_notice("shell: " +
+                                                  (error.empty()
+                                                       ? std::string{"prompt failed"}
+                                                       : error));
+                                  });
+                              });
+                });
+            });
+    }
+
     void submit(const std::string& text) override {
         if (text.empty()) {
+            return;
+        }
+        if (const std::optional<std::string> command = shell_command(text);
+            command.has_value()) {
+            submit_shell(*command);
             return;
         }
         WorkspaceModel* workspace = model_.activeWorkspace();
@@ -660,7 +807,9 @@ public:
             composer->input.saved_draft.clear();
             composer->input.clear_paste_chips();
             composer->command_hints.clear();
+            composer->mention_hints.clear();
             composer->command_hint_selected = 0;
+            composer->mention_hint_selected = 0;
             const std::optional<WorkspaceId> id =
                 resolve_or_register_workspace(options_.initial_workspace);
             if (!id.has_value()) {
@@ -679,7 +828,9 @@ public:
             state->input.saved_draft.clear();
             state->input.clear_paste_chips();
             state->command_hints.clear();
+            state->mention_hints.clear();
             state->command_hint_selected = 0;
+            state->mention_hint_selected = 0;
             model_.dirty.mark(workspace->activeSessionId(), UiDirtyFlag::Input);
         }
         const WorkspaceId workspace_id = workspace->id;
@@ -706,6 +857,7 @@ public:
         SessionUiState* state = active();
         if (state != nullptr && state->esc_arm == EscArm::Armed) {
             state->esc_arm = EscArm::Disarmed;
+            state->esc_arm_opens_rewind = false;
             state->esc_armed_at.reset();
             model_.dirty.mark(state->id, UiDirtyFlag::Input);
         }
@@ -1197,6 +1349,7 @@ private:
     // 22 §4.3 (S2): `/resume` opens the History source and requests an
     // immediate rebuild. The loading placeholder shows until the first snapshot.
     void open_sessions() {
+        model_.switcher.filter.reset();
         model_.switcher.source = SwitcherSource::History;
         model_.switcher.openHistory(model_);
         model_.mode = UiMode::Switcher;
@@ -1205,6 +1358,58 @@ private:
         if (catalog_ != nullptr) {
             catalog_->refreshNow();
         }
+    }
+
+    // The shared type-to-search state for /resume and the dashboard. The filter
+    // lives in the switcher model; re-running the projection applies it without
+    // a second matcher.
+    void refresh_filter_view() {
+        if (model_.mode == UiMode::Switcher) {
+            if (model_.switcher.source == SwitcherSource::History) {
+                model_.switcher.openHistory(model_);
+            } else if (model_.switcher.source == SwitcherSource::Live) {
+                model_.switcher.open(model_);
+            }
+        }
+        if (model_.dashboard.open) {
+            refresh_dashboard();
+        }
+        model_.dirty.markAggregate();
+    }
+
+    void append_filter_character(const std::string& character) {
+        if (character == "j" || character == "k" || character == " ") {
+            if (!model_.switcher.filter.has_value()) {
+                return;
+            }
+        }
+        if (!model_.switcher.filter.has_value()) {
+            model_.switcher.filter = character == "/" ? std::string{} : character;
+        } else {
+            model_.switcher.filter->append(character);
+        }
+        refresh_filter_view();
+    }
+
+    void backspace_filter() {
+        if (!model_.switcher.filter.has_value()) {
+            return;
+        }
+        if (!model_.switcher.filter->empty()) {
+            model_.switcher.filter->pop_back();
+        }
+        refresh_filter_view();
+    }
+
+    // Esc clears an active search first; the caller closes the surface when no
+    // filter is active.
+    bool clear_filter_or_false() {
+        if (!model_.switcher.filter.has_value()) {
+            return false;
+        }
+        model_.switcher.filter.reset();
+        refresh_filter_view();
+        return true;
     }
 
     void push_notice(std::string text) { model_.pushNotice(std::move(text)); }
@@ -1355,6 +1560,7 @@ private:
     // its own inline empty state (81-D9).
     void open_dashboard() {
         disarm_esc();
+        model_.switcher.filter.reset();
         model_.openDashboard();
         model_.dirty.markAggregate();
     }
@@ -1399,6 +1605,10 @@ private:
             now - *dashboard.delete_armed_at >= kEscArmTimeout) {
             dashboard.disarm_delete();
         }
+        if (event != ftxui::Event::CtrlC && dashboard.exit_arm == EscArm::Armed) {
+            disarm_dashboard_exit();
+            model_.dirty.markAggregate();
+        }
         if (event == ftxui::Event::CtrlD) {
             // 51-D4.2 parity: Ctrl+D deletes the highlighted live session with
             // the same two-press arm as the /resume History popup.
@@ -1409,7 +1619,14 @@ private:
             dashboard.disarm_delete();
         }
         if (event == ftxui::Event::Escape) {
+            if (clear_filter_or_false()) {
+                return true;
+            }
             close_dashboard();
+            return true;
+        }
+        if (event == ftxui::Event::Backspace) {
+            backspace_filter();
             return true;
         }
         if (event == ftxui::Event::CtrlC) {
@@ -1428,12 +1645,13 @@ private:
             attach_dashboard_row();
             return true;
         }
+        const bool filtering = model_.switcher.filter.has_value();
         if (event == ftxui::Event::ArrowUp ||
-            (event.is_character() && event.character() == "k")) {
+            (!filtering && event.is_character() && event.character() == "k")) {
             disarm_dashboard_exit();
             dashboard.moveUp();
         } else if (event == ftxui::Event::ArrowDown ||
-                   (event.is_character() && event.character() == "j")) {
+                   (!filtering && event.is_character() && event.character() == "j")) {
             disarm_dashboard_exit();
             dashboard.moveDown();
         } else if (event == ftxui::Event::PageUp) {
@@ -1451,6 +1669,9 @@ private:
         } else if (event == ftxui::Event::Tab) {
             disarm_dashboard_exit();
             dashboard.toggle_collapse();
+        } else if (event.is_character()) {
+            disarm_dashboard_exit();
+            append_filter_character(event.character());
         } else {
             // 57-I10 parity: Ctrl+Q (and every other key) is a consumed no-op.
             disarm_dashboard_exit();
@@ -2981,15 +3202,19 @@ private:
     // then the images), which the daemon accepts in place of the plain string;
     // the staging is consumed here so one attach rides exactly one prompt.
     void prompt(const WorkspaceId& workspace, const SessionId& session, const std::string& text) {
-        nlohmann::json message = text;
+        // `@path` mentions are submitted as permission-aware path references:
+        // the agent's file tools do the reading, so workspace/path policy stays
+        // the only way a referenced file enters context.
+        const std::string effective = append_mention_context(text, extract_mentions(text));
+        nlohmann::json message = effective;
         if (const auto staged = staged_images_.find(session);
             staged != staged_images_.end() && !staged->second.empty()) {
             Message user_message;
             user_message.role = Role::User;
-            if (!text.empty()) {
+            if (!effective.empty()) {
                 ContentBlock text_block;
                 text_block.kind = ContentBlockKind::Text;
-                text_block.text = text;
+                text_block.text = effective;
                 user_message.content.push_back(std::move(text_block));
             }
             for (StagedImage& image : staged->second) {
@@ -3231,8 +3456,12 @@ private:
             const bool expired =
                 session.esc_armed_at.has_value() &&
                 now - *session.esc_armed_at >= kEscArmTimeout;
-            if (expired || !is_active_state(session.agent_state)) {
+            // An idle rewind arm is valid while the agent is idle; only an
+            // interrupt arm requires an active turn to stay armed.
+            if (expired ||
+                (!session.esc_arm_opens_rewind && !is_active_state(session.agent_state))) {
                 session.esc_arm = EscArm::Disarmed;
+                session.esc_arm_opens_rewind = false;
                 session.esc_armed_at.reset();
                 model_.dirty.mark(id, UiDirtyFlag::Input);
             }
@@ -3886,6 +4115,133 @@ private:
                   });
     }
 
+    // A read-only deployment (or max_mode) must never be widened by the cycle.
+    [[nodiscard]] bool workspace_write_allowed() const {
+        const std::string& max = options_.config.sandbox.max_mode;
+        if (!max.empty()) {
+            return max != "read-only";
+        }
+        return options_.config.sandbox.mode != "read-only" &&
+               options_.config.agent.sandbox != "read-only";
+    }
+
+    // The deployment baseline before the daemon's sandbox.get reply/events land.
+    [[nodiscard]] std::string default_sandbox_mode() const {
+        if (options_.config.sandbox.mode == "read-only" ||
+            options_.config.agent.sandbox == "read-only") {
+            return "read-only";
+        }
+        if (options_.config.sandbox.mode == "danger-full-access" ||
+            options_.config.agent.sandbox == "unrestricted") {
+            return "danger-full-access";
+        }
+        return "workspace-write";
+    }
+
+    // Shift+Tab: build -> plan -> read-only -> build. Only safe modes are in
+    // the cycle; danger-full-access is never entered implicitly, and a
+    // read-only deployment toggles only plan/read-only.
+    void cycle_permission_mode() {
+        WorkspaceModel* workspace = model_.activeWorkspace();
+        SessionUiState* state     = active();
+        if (workspace == nullptr || state == nullptr ||
+            workspace->activeSessionId().value.empty()) {
+            push_notice("permission mode: no active session");
+            model_.dirty.markAggregate();
+            return;
+        }
+        const WorkspaceId id      = workspace->id;
+        const SessionId   session = state->id;
+        if (state->status.sandbox_mode.empty()) {
+            state->status.sandbox_mode = default_sandbox_mode();
+        }
+        const PermissionMode current =
+            permission_mode_from(state->status.plan_active, state->status.sandbox_mode);
+        const bool allow_write = workspace_write_allowed();
+        const PermissionMode next = next_permission_mode(current, allow_write);
+        const bool old_plan       = state->status.plan_active;
+        const std::string old_sandbox = state->status.sandbox_mode;
+        const bool plan       = next == PermissionMode::Plan;
+        std::string sandbox;
+        if (next == PermissionMode::ReadOnly) {
+            sandbox = "read-only";
+        } else if (next == PermissionMode::Build) {
+            sandbox = "workspace-write";
+        } else {
+            sandbox = allow_write ? "workspace-write" : "read-only";
+        }
+
+        state->status.plan_active  = plan;
+        state->status.sandbox_mode = sandbox;
+        model_.dirty.mark(session, UiDirtyFlag::Status);
+        model_.dirty.markAggregate();
+
+        if (plan != old_plan) {
+            submit_to(id, std::string(protocol::method::kSessionSetMode),
+                      nlohmann::json{{"session", session.value}, {"active", plan}},
+                      [this, session, plan, old_plan](SupervisorReply reply) {
+                          enqueue([this, session, plan, old_plan,
+                                   reply = std::move(reply)]() mutable {
+                              SessionUiState* target = model_.session(session);
+                              if (target == nullptr) {
+                                  return;
+                              }
+                              if (!reply.ok) {
+                                  target->status.plan_active = old_plan;
+                                  model_.pushNotice("permission mode: " +
+                                                    (reply.error.empty()
+                                                         ? std::string{"request failed"}
+                                                         : reply.error));
+                                  model_.dirty.mark(session, UiDirtyFlag::Status);
+                                  model_.dirty.markAggregate();
+                                  return;
+                              }
+                              if (reply.result.is_object()) {
+                                  target->status.plan_active =
+                                      reply.result.value("active", plan);
+                              }
+                              model_.dirty.mark(session, UiDirtyFlag::Status);
+                          });
+                      });
+        }
+        if (sandbox != old_sandbox) {
+            submit_to(id, std::string(protocol::method::kSandboxSet),
+                      nlohmann::json{{"session", session.value}, {"mode", sandbox}},
+                      [this, session, old_sandbox](SupervisorReply reply) {
+                          enqueue([this, session, old_sandbox,
+                                   reply = std::move(reply)]() mutable {
+                              SessionUiState* target = model_.session(session);
+                              if (target == nullptr) {
+                                  return;
+                              }
+                              if (!reply.ok) {
+                                  target->status.sandbox_mode = old_sandbox;
+                                  model_.pushNotice("permission mode: " +
+                                                    (reply.error.empty()
+                                                         ? std::string{"request failed"}
+                                                         : reply.error));
+                                  model_.dirty.mark(session, UiDirtyFlag::Status);
+                                  model_.dirty.markAggregate();
+                                  return;
+                              }
+                              if (reply.result.is_object()) {
+                                  const std::string mode =
+                                      reply.result.value("mode", std::string{});
+                                  if (!mode.empty()) {
+                                      target->status.sandbox_mode = mode;
+                                  }
+                                  const std::string policy =
+                                      reply.result.value("policy", std::string{});
+                                  if (!policy.empty()) {
+                                      target->status.approval_policy = policy;
+                                  }
+                              }
+                              model_.dirty.mark(session, UiDirtyFlag::Status);
+                          });
+                      });
+        }
+    }
+
     static std::vector<std::string> split_ws(const std::string& text) {
         std::vector<std::string> out;
         std::size_t              start = 0;
@@ -4021,6 +4377,7 @@ private:
     void refresh_hints(SessionUiState& state) {
         state.command_hints.clear();
         state.command_hint_selected = 0;
+        refresh_mention_hints(state);
         if (state.hints_dismissed) {
             return;
         }
@@ -4038,6 +4395,148 @@ private:
                                                       candidate.spelling,
                                                       candidate.command->description});
         }
+    }
+
+    void ensure_mention_index(const std::filesystem::path& root) {
+        const std::string key = root.generic_string();
+        if (key.empty()) {
+            mention_index_root_.clear();
+            mention_index_.clear();
+            return;
+        }
+        if (mention_index_root_ == key) {
+            return;
+        }
+        mention_index_root_ = key;
+        mention_index_.clear();
+        std::error_code error;
+        if (!std::filesystem::is_directory(root, error)) {
+            return;
+        }
+        std::filesystem::recursive_directory_iterator iterator(
+            root, std::filesystem::directory_options::skip_permission_denied, error);
+        const std::filesystem::recursive_directory_iterator end;
+        while (!error && iterator != end && mention_index_.size() < kMentionIndexLimit) {
+            const std::filesystem::directory_entry& entry = *iterator;
+            const std::string name = entry.path().filename().string();
+            std::error_code   type_error;
+            const bool        directory = entry.is_directory(type_error);
+            if (directory && skip_mention_directory(name)) {
+                iterator.disable_recursion_pending();
+                iterator.increment(error);
+                continue;
+            }
+            std::string relative = entry.path().lexically_relative(root).generic_string();
+            if (!relative.empty() && relative.front() != '.') {
+                mention_index_.push_back(MentionFile{std::move(relative), directory});
+            }
+            iterator.increment(error);
+        }
+        std::sort(mention_index_.begin(), mention_index_.end(),
+                  [](const MentionFile& left, const MentionFile& right) {
+                      return left.path < right.path;
+                  });
+    }
+
+    void refresh_mention_hints(SessionUiState& state) {
+        state.mention_hints.clear();
+        state.mention_hint_selected = 0;
+        if (state.mentions_dismissed) {
+            return;
+        }
+        const std::string& draft = state.input.draft;
+        if (!draft.empty() && draft.front() == '/') {
+            return;
+        }
+        const std::optional<MentionQuery> query = mention_query(draft, state.input.cursor);
+        if (!query.has_value()) {
+            return;
+        }
+        std::filesystem::path root;
+        if (WorkspaceModel* workspace = model_.activeWorkspace();
+            workspace != nullptr && !workspace->cwd.empty()) {
+            root = workspace->cwd;
+        } else {
+            std::error_code error;
+            root = std::filesystem::current_path(error);
+        }
+        ensure_mention_index(root);
+
+        const std::string needle = ascii_lower(query->text);
+        std::vector<std::pair<int, const MentionFile*>> matches;
+        for (const MentionFile& file : mention_index_) {
+            const std::string path = ascii_lower(file.path);
+            const std::size_t slash = path.find_last_of('/');
+            const std::string basename =
+                slash == std::string::npos ? path : path.substr(slash + 1);
+            int score = -1;
+            if (needle.empty()) {
+                score = 0;
+            } else if (basename.rfind(needle, 0) == 0) {
+                score = 0;
+            } else if (path.rfind(needle, 0) == 0) {
+                score = 1;
+            } else if (basename.find(needle) != std::string::npos) {
+                score = 2;
+            }
+            if (score >= 0) {
+                matches.emplace_back(score, &file);
+            }
+        }
+        std::stable_sort(matches.begin(), matches.end(),
+                         [](const auto& left, const auto& right) {
+                             if (left.first != right.first) {
+                                 return left.first < right.first;
+                             }
+                             if (left.second->path.size() != right.second->path.size()) {
+                                 return left.second->path.size() < right.second->path.size();
+                             }
+                             return left.second->path < right.second->path;
+                         });
+        const std::size_t count = std::min(matches.size(), kMentionHintLimit);
+        state.mention_hints.reserve(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            state.mention_hints.push_back(
+                MentionHint{matches[index].second->path, matches[index].second->directory});
+        }
+    }
+
+    bool mention_list_active(const SessionUiState& state) const {
+        return !state.mention_hints.empty() && !state.mentions_dismissed;
+    }
+
+    bool move_mention_selection(SessionUiState& state, int delta) {
+        const std::size_t count = state.mention_hints.size();
+        if (count == 0) {
+            return false;
+        }
+        const std::size_t current = state.mention_hint_selected % count;
+        state.mention_hint_selected =
+            delta < 0 ? (current + count - 1) % count : (current + 1) % count;
+        return true;
+    }
+
+    bool complete_selected_mention(SessionUiState& state) {
+        const std::optional<MentionQuery> query =
+            mention_query(state.input.draft, state.input.cursor);
+        if (!query.has_value() || state.mention_hints.empty()) {
+            return false;
+        }
+        const std::size_t index =
+            std::min(state.mention_hint_selected, state.mention_hints.size() - 1);
+        const MentionHint& hint = state.mention_hints[index];
+        std::string path = hint.path;
+        if (hint.directory) {
+            path.push_back('/');
+        }
+        const std::string token = format_mention(path);
+        state.input.draft.replace(query->at, state.input.cursor - query->at, token);
+        state.input.cursor = query->at + token.size();
+        state.mentions_dismissed = true;
+        state.mention_hints.clear();
+        state.mention_hint_selected = 0;
+        model_.dirty.mark(state.id, UiDirtyFlag::Input);
+        return true;
     }
 
     // 45-D1.2: ArrowUp/ArrowDown move the highlight when the list is active.
@@ -4344,18 +4843,31 @@ private:
             model_.switcher.disarm_delete();
             model_.dirty.markAggregate();
         }
-        if (event == ftxui::Event::Escape || event == ftxui::Event::CtrlC ||
+        const bool can_filter = model_.switcher.source != SwitcherSource::Subagents;
+        if (event == ftxui::Event::Escape) {
+            if (can_filter && clear_filter_or_false()) {
+                return true;
+            }
+            model_.switcher.close();
+            model_.mode = UiMode::Conversation;
+            catalog_visible_.store(false);
+            return true;
+        }
+        if (event == ftxui::Event::CtrlC ||
             (policy.ctrl_t_closes && event == ftxui::Event::CtrlT)) {
             model_.switcher.close();
             model_.mode = UiMode::Conversation;
             catalog_visible_.store(false);
             return true;
         }
-        if (event == ftxui::Event::ArrowDown || (event.is_character() && event.character() == "j")) {
+        const bool filtering = model_.switcher.filter.has_value();
+        if (event == ftxui::Event::ArrowDown ||
+            (!filtering && event.is_character() && event.character() == "j")) {
             model_.switcher.moveDown();
             return true;
         }
-        if (event == ftxui::Event::ArrowUp || (event.is_character() && event.character() == "k")) {
+        if (event == ftxui::Event::ArrowUp ||
+            (!filtering && event.is_character() && event.character() == "k")) {
             model_.switcher.moveUp();
             return true;
         }
@@ -4366,9 +4878,21 @@ private:
             model_.switcher.toggleExpand();
             return true;
         }
-        if (policy.r_refreshes && event.is_character() && event.character() == "r") {
-            if (catalog_ != nullptr) {
+        if (event == ftxui::Event::Backspace) {
+            if (can_filter) {
+                backspace_filter();
+            }
+            return true;
+        }
+        if (event == ftxui::Event::CtrlR) {
+            if (policy.r_refreshes && catalog_ != nullptr) {
                 catalog_->refreshNow();
+            }
+            return true;
+        }
+        if (event.is_character()) {
+            if (can_filter) {
+                append_filter_character(event.character());
             }
             return true;
         }
@@ -4696,24 +5220,33 @@ private:
         // 48-D2.4: any other handled key disarms a pending interrupt.
         if (event != ftxui::Event::Escape && state->esc_arm == EscArm::Armed) {
             state->esc_arm = EscArm::Disarmed;
+            state->esc_arm_opens_rewind = false;
             state->esc_armed_at.reset();
             model_.dirty.mark(state->id, UiDirtyFlag::Input);
         }
-        // 45-D5.1 / 48-D2.6: Esc hides a visible command list without touching
-        // the draft (45-D5 keeps priority); with no list, Esc arms the interrupt
-        // and a second Esc cancels the active turn.
+        // 45-D5.1 / 48-D2.6: Esc hides a visible completion list without
+        // touching the draft. With no list, Esc arms the interrupt and a second
+        // Esc cancels the active turn. When idle with an empty composer, the
+        // second Esc opens the rewind picker (Claude Code parity).
         if (event == ftxui::Event::Escape) {
-            if (!state->command_hints.empty()) {
-                state->hints_dismissed = true;
+            if (!state->command_hints.empty() || !state->mention_hints.empty()) {
+                state->hints_dismissed     = true;
+                state->mentions_dismissed  = true;
                 state->command_hints.clear();
+                state->mention_hints.clear();
                 state->command_hint_selected = 0;
+                state->mention_hint_selected = 0;
                 model_.dirty.mark(state->id, UiDirtyFlag::Input);
                 return true;
             }
             if (state->esc_arm == EscArm::Armed) {
+                const bool rewind = state->esc_arm_opens_rewind;
                 state->esc_arm = EscArm::Disarmed;
+                state->esc_arm_opens_rewind = false;
                 state->esc_armed_at.reset();
-                if (model_.has_active_turn()) {
+                if (rewind && !model_.has_active_turn() && state->input.draft.empty()) {
+                    open_rewind(std::string{});
+                } else if (model_.has_active_turn()) {
                     cancelActive();
                 }
                 model_.dirty.mark(state->id, UiDirtyFlag::Input);
@@ -4721,12 +5254,23 @@ private:
             }
             if (model_.has_active_turn()) {
                 state->esc_arm = EscArm::Armed;
+                state->esc_arm_opens_rewind = false;
+                state->esc_armed_at = std::chrono::steady_clock::now();
+                model_.dirty.mark(state->id, UiDirtyFlag::Input);
+            } else if (state->input.draft.empty()) {
+                state->esc_arm = EscArm::Armed;
+                state->esc_arm_opens_rewind = true;
                 state->esc_armed_at = std::chrono::steady_clock::now();
                 model_.dirty.mark(state->id, UiDirtyFlag::Input);
             }
             return true;
         }
         if (event == ftxui::Event::Return) {
+            // Claude Code parity: Enter accepts an open @path suggestion; the
+            // next Enter submits the completed prompt.
+            if (mention_list_active(*state) && complete_selected_mention(*state)) {
+                return true;
+            }
             // 86-D6: the sole producer of the model-bound string; chips expand
             // to their out-of-band text so no placeholder reaches the model.
             const std::string text = input.expand_paste_chips();
@@ -4746,7 +5290,9 @@ private:
                         input.saved_draft.clear();
                         input.clear_paste_chips();
                         state->command_hints.clear();
+                        state->mention_hints.clear();
                         state->command_hint_selected = 0;
+                        state->mention_hint_selected = 0;
                         model_.dirty.mark(state->id,
                                           UiDirtyFlag::Input | UiDirtyFlag::Conversation);
                         return true;
@@ -4760,6 +5306,9 @@ private:
             return true;
         }
         if (event == ftxui::Event::Tab) {
+            if (mention_list_active(*state) && complete_selected_mention(*state)) {
+                return true;
+            }
             if (command_list_active(*state) || bare_slash_prefix(input.draft)) {
                 if (complete_selected_command(*state)) {
                     model_.dirty.mark(state->id, UiDirtyFlag::Input);
@@ -4777,15 +5326,14 @@ private:
             if (command_list_active(*state) || bare_slash_prefix(input.draft)) {
                 return false;
             }
-            if (input.draft.empty()) {
-                cycle_agent(-1);
-                return true;
-            }
-            return false;
+            // Claude Code parity: Shift+Tab cycles permission modes.
+            cycle_permission_mode();
+            return true;
         }
         if (event == ftxui::Event::Backspace) {
             if (input.backspace_atom()) {
-                state->hints_dismissed = false;
+                state->hints_dismissed    = false;
+                state->mentions_dismissed = false;
                 refresh_hints(*state);
                 model_.dirty.mark(state->id, UiDirtyFlag::Input);
             }
@@ -4793,7 +5341,8 @@ private:
         }
         if (event == ftxui::Event::Delete) {
             if (input.delete_forward()) {
-                state->hints_dismissed = false;
+                state->hints_dismissed    = false;
+                state->mentions_dismissed = false;
                 refresh_hints(*state);
                 model_.dirty.mark(state->id, UiDirtyFlag::Input);
             }
@@ -4803,25 +5352,35 @@ private:
         // (48-D5) move glyph-wise so the cursor never lands inside a UTF-8 glyph.
         if (event == ftxui::Event::ArrowLeftCtrl) {
             input.cursor = input.word_left_boundary(input.cursor);
+            refresh_mention_hints(*state);
             model_.dirty.mark(state->id, UiDirtyFlag::Input);
             return true;
         }
         if (event == ftxui::Event::ArrowRightCtrl) {
             input.cursor = input.word_right_boundary(input.cursor);
+            refresh_mention_hints(*state);
             model_.dirty.mark(state->id, UiDirtyFlag::Input);
             return true;
         }
         if (event == ftxui::Event::ArrowLeft) {
             input.cursor = input.cursor_left(input.cursor);
+            refresh_mention_hints(*state);
             model_.dirty.mark(state->id, UiDirtyFlag::Input);
             return true;
         }
         if (event == ftxui::Event::ArrowRight) {
             input.cursor = input.cursor_right(input.cursor);
+            refresh_mention_hints(*state);
             model_.dirty.mark(state->id, UiDirtyFlag::Input);
             return true;
         }
         if (event == ftxui::Event::ArrowUp) {
+            // Mention completion precedes slash completion and history recall.
+            if (mention_list_active(*state)) {
+                move_mention_selection(*state, -1);
+                model_.dirty.mark(state->id, UiDirtyFlag::Input);
+                return true;
+            }
             // 45-D1.2: the command list takes precedence over history recall.
             if (command_list_active(*state)) {
                 move_hint_selection(*state, -1);
@@ -4843,6 +5402,11 @@ private:
             return true;
         }
         if (event == ftxui::Event::ArrowDown) {
+            if (mention_list_active(*state)) {
+                move_mention_selection(*state, 1);
+                model_.dirty.mark(state->id, UiDirtyFlag::Input);
+                return true;
+            }
             if (command_list_active(*state)) {
                 move_hint_selection(*state, 1);
                 model_.dirty.mark(state->id, UiDirtyFlag::Input);
@@ -4870,7 +5434,8 @@ private:
         }
         if (event == ftxui::Event::CtrlW) {
             if (input.delete_word()) {
-                state->hints_dismissed = false;
+                state->hints_dismissed    = false;
+                state->mentions_dismissed = false;
                 refresh_hints(*state);
                 model_.dirty.mark(state->id, UiDirtyFlag::Input);
             }
@@ -4883,7 +5448,8 @@ private:
         if (event.is_character()) {
             input.draft.insert(input.cursor, event.character());
             input.cursor += event.character().size();
-            state->hints_dismissed = false;
+            state->hints_dismissed    = false;
+            state->mentions_dismissed = false;
             refresh_hints(*state);
             model_.dirty.mark(state->id, UiDirtyFlag::Input);
             return true;
@@ -4892,6 +5458,36 @@ private:
     }
 
     void refresh_status_context(const WorkspaceId& workspace, const SessionId& session) {
+        // The status line's permission mode is daemon state; refresh it whenever
+        // the session is (re)opened instead of assuming the deployment baseline.
+        if (SessionUiState* state = model_.session(session);
+            state != nullptr && state->status.sandbox_mode.empty()) {
+            state->status.sandbox_mode = default_sandbox_mode();
+            model_.dirty.mark(session, UiDirtyFlag::Status);
+        }
+        submit_to(workspace, std::string(protocol::method::kSandboxGet),
+                  nlohmann::json{{"session", session.value}},
+                  [this, session](SupervisorReply reply) {
+                      if (!reply.ok || !reply.result.is_object()) {
+                          return;
+                      }
+                      std::string mode   = reply.result.value("mode", std::string{});
+                      std::string policy = reply.result.value("policy", std::string{});
+                      enqueue([this, session, mode = std::move(mode),
+                               policy = std::move(policy)]() mutable {
+                          SessionUiState* state = model_.session(session);
+                          if (state == nullptr) {
+                              return;
+                          }
+                          if (!mode.empty()) {
+                              state->status.sandbox_mode = std::move(mode);
+                          }
+                          if (!policy.empty()) {
+                              state->status.approval_policy = std::move(policy);
+                          }
+                          model_.dirty.mark(session, UiDirtyFlag::Status);
+                      });
+                  });
         submit_to(workspace, std::string(protocol::method::kContextShow),
                   nlohmann::json{{"session", session.value}},
                   [this, session](SupervisorReply reply) {
@@ -5119,8 +5715,10 @@ private:
             (void)snapshot.insert_paste(text);
         }
         state->hints_dismissed   = false;
+        state->mentions_dismissed = false;
         state->composer_input_at = std::chrono::steady_clock::now();
         state->esc_arm           = EscArm::Disarmed;
+        state->esc_arm_opens_rewind = false;
         state->esc_armed_at.reset();
         refresh_hints(*state);
         // 66-F3 (M1/L5): keep the modal snapshot's hints in step with the draft
@@ -5414,6 +6012,14 @@ private:
     // teardown; the explicit destructor joins every worker before either.
     std::vector<std::thread> image_fetches_;
     std::atomic<bool>        image_fetch_cancel_{false};
+    // `!command` user-shell workers. Cancelled before join at teardown; they
+    // never touch the app after the cancel check.
+    std::vector<std::thread> shell_workers_;
+    CancellationSource       shell_cancel_;
+    // Cached `@` completion index (workspace-relative); rebuilt when the active
+    // workspace root changes.
+    std::vector<MentionFile> mention_index_;
+    std::string              mention_index_root_;
     // 66-D9: the run loop's terminal layer, so the subprocess-editor hand-off can
     // suspend/re-arm bracketed paste. UI-thread only; set in `run_loop` and
     // cleared by `RunLoopExitGuard`. Null in tests without a terminal.

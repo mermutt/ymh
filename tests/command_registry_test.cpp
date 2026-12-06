@@ -34,6 +34,24 @@ TEST(CommandRegistry, ResumeIsCanonicalSessionsIsAlias) {
     EXPECT_TRUE(canonical_completion);
 }
 
+TEST(CommandRegistry, ClearStartsFreshContextAndClearViewKeepsIt) {
+    const CommandRegistry registry = CommandRegistry::builtin();
+    UiModel          model;
+    SessionUiState   state;
+    state.conversation.entries.emplace_back();
+    CommandContext context(model);
+    context.session          = &state;
+    int created              = 0;
+    context.create_session   = [&created] { ++created; };
+
+    EXPECT_TRUE(registry.dispatch("/clear", context));
+    EXPECT_EQ(created, 1);
+    EXPECT_EQ(state.conversation.entries.size(), 1U);
+
+    EXPECT_TRUE(registry.dispatch("/clear-view", context));
+    EXPECT_TRUE(state.conversation.entries.empty());
+}
+
 TEST(CommandRegistry, ResumeAndSessionsOpenHistory) {
     const CommandRegistry registry = CommandRegistry::builtin();
     UiModel          model;

@@ -192,6 +192,16 @@ std::vector<UiEvent> UiEventAdapter::adapt(const Event& event) const {
             events.push_back(UiEvent{PlanModeChanged{session, payload.active}});
             break;
         }
+        case EventType::SandboxModeChanged: {
+            const auto payload = event.payload.get<payload::SandboxModeChanged>();
+            events.push_back(UiEvent{SandboxModeChanged{session, payload.mode}});
+            break;
+        }
+        case EventType::ApprovalPolicyChanged: {
+            const auto payload = event.payload.get<payload::ApprovalPolicyChanged>();
+            events.push_back(UiEvent{ApprovalPolicyChanged{session, payload.policy}});
+            break;
+        }
         case EventType::SessionModelChanged: {
             const auto payload = event.payload.get<payload::SessionModelChanged>();
             events.push_back(

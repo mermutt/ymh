@@ -257,6 +257,16 @@ struct PlanModeChanged {
     bool      active = false;
 };
 
+struct SandboxModeChanged {
+    SessionId   session;
+    std::string mode;      // read-only | workspace-write | danger-full-access
+};
+
+struct ApprovalPolicyChanged {
+    SessionId   session;
+    std::string policy;    // ask | never
+};
+
 struct ModelChanged {
     SessionId   session;
     std::string model;       // effective wire id
@@ -288,6 +298,8 @@ struct UiEvent {
         CompactionOutcomeNotice,
         SessionTitleChanged,
         PlanModeChanged,
+        SandboxModeChanged,
+        ApprovalPolicyChanged,
         ModelChanged,
         ContextInjected>
         value;

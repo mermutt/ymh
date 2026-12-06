@@ -8,8 +8,11 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -143,8 +146,13 @@ struct DashboardFixture {
         harness          = make_supervisor_harness(std::move(options));
 
         WorkspaceModel model = live_workspace(workspace, name);
+        model.cwd            = (root.path() / "ws").string();
         model.sessions.push_back(cell(kS1));
         model.sessions.push_back(cell(kS2));
+        {
+            std::ofstream file(root.path() / "ws" / "alpha.txt");
+            file << "alpha\n";
+        }
         harness->seed_active_workspace(model);
         harness->activate_session(workspace, kS1);
 
@@ -213,6 +221,158 @@ TEST(Dashboard, CtrlDConfirmsAndDeletesTheLiveSession) {
     EXPECT_EQ(fixture.harness->submitted_count("session.delete"), 1U);
     EXPECT_EQ(fixture.harness->model().dashboard.rows.size(), 1U);
     EXPECT_EQ(fixture.harness->model().dashboard.rows[0].session, DashboardFixture::kS2);
+}
+
+TEST(ResumePicker, TypeToSearchFiltersStoredSessions) {
+    DashboardFixture fixture("ymh-resume-filter");
+    ASSERT_TRUE(fixture.harness->dispatch_command_line("/resume"));
+    drain_fully(*fixture.harness);
+    ASSERT_EQ(fixture.harness->model().mode, UiMode::Switcher);
+    ASSERT_EQ(fixture.harness->model().switcher.source, SwitcherSource::History);
+
+    ASSERT_TRUE(fixture.harness->dispatch_key("2"));
+    drain_fully(*fixture.harness);
+    ASSERT_TRUE(fixture.harness->model().switcher.filter.has_value());
+    EXPECT_EQ(*fixture.harness->model().switcher.filter, "2");
+    ASSERT_EQ(fixture.harness->model().switcher.workspaces.size(), 1U);
+    ASSERT_EQ(fixture.harness->model().switcher.workspaces[0].sessions.size(), 1U);
+    EXPECT_EQ(fixture.harness->model().switcher.workspaces[0].sessions[0].id,
+              DashboardFixture::kS2);
+
+    ASSERT_TRUE(fixture.harness->dispatch_key("escape"));
+    EXPECT_FALSE(fixture.harness->model().switcher.filter.has_value());
+    EXPECT_EQ(fixture.harness->model().mode, UiMode::Switcher);
+}
+
+TEST(Dashboard, TypeToSearchFiltersAndEscClears) {
+    DashboardFixture fixture("ymh-dashboard-filter");
+
+    ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::CtrlS));
+    drain_fully(*fixture.harness);
+    ASSERT_EQ(fixture.harness->model().dashboard.rows.size(), 2U);
+
+    ASSERT_TRUE(fixture.harness->dispatch_key("2"));
+    drain_fully(*fixture.harness);
+    ASSERT_TRUE(fixture.harness->model().switcher.filter.has_value());
+    EXPECT_EQ(*fixture.harness->model().switcher.filter, "2");
+    ASSERT_EQ(fixture.harness->model().dashboard.rows.size(), 1U);
+    EXPECT_EQ(fixture.harness->model().dashboard.rows[0].session, DashboardFixture::kS2);
+
+    ASSERT_TRUE(fixture.harness->dispatch_key("escape"));
+    drain_fully(*fixture.harness);
+    EXPECT_FALSE(fixture.harness->model().switcher.filter.has_value());
+    EXPECT_EQ(fixture.harness->model().mode, UiMode::Dashboard);
+    EXPECT_EQ(fixture.harness->model().dashboard.rows.size(), 2U);
+
+    ASSERT_TRUE(fixture.harness->dispatch_key("escape"));
+    EXPECT_EQ(fixture.harness->model().mode, UiMode::Conversation);
+}
+
+TEST(Dashboard, ShiftTabCyclesPermissionMode) {
+    DashboardFixture fixture("ymh-dashboard-permissions");
+    fixture.harness->install_method_reply(
+        std::string(protocol::method::kSessionSetMode),
+        nlohmann::json{{"active", true}, {"pending", false}}, 0);
+    fixture.harness->install_method_reply(
+        std::string(protocol::method::kSandboxSet),
+        nlohmann::json{{"mode", "workspace-write"}, {"policy", "ask"}}, 0);
+
+    SessionUiState* state = fixture.harness->mutable_model().session(DashboardFixture::kS1);
+    ASSERT_NE(state, nullptr);
+
+    ASSERT_TRUE(fixture.harness->dispatch_key("tab-reverse"));
+    drain_fully(*fixture.harness);
+    EXPECT_TRUE(state->status.plan_active);
+    EXPECT_EQ(state->status.sandbox_mode, "workspace-write");
+    ASSERT_TRUE(fixture.harness->last_submitted_params(
+                    std::string(protocol::method::kSessionSetMode))
+                    .has_value());
+    EXPECT_TRUE(fixture.harness->last_submitted_params(
+                    std::string(protocol::method::kSessionSetMode))
+                    ->at("active")
+                    .get<bool>());
+
+    fixture.harness->install_method_reply(
+        std::string(protocol::method::kSandboxSet),
+        nlohmann::json{{"mode", "read-only"}, {"policy", "ask"}}, 0);
+    fixture.harness->install_method_reply(
+        std::string(protocol::method::kSessionSetMode),
+        nlohmann::json{{"active", false}, {"pending", false}}, 0);
+    ASSERT_TRUE(fixture.harness->dispatch_key("tab-reverse"));
+    drain_fully(*fixture.harness);
+    EXPECT_FALSE(state->status.plan_active);
+    EXPECT_EQ(state->status.sandbox_mode, "read-only");
+    ASSERT_TRUE(fixture.harness->last_submitted_params(
+                    std::string(protocol::method::kSandboxSet))
+                    .has_value());
+    EXPECT_EQ(fixture.harness->last_submitted_params(
+                  std::string(protocol::method::kSandboxSet))
+                  ->at("mode")
+                  .get<std::string>(),
+              "read-only");
+}
+
+TEST(Dashboard, DoubleEscOpensRewind) {
+    DashboardFixture fixture("ymh-dashboard-rewind");
+    protocol::RewindTargets targets;
+    targets.view_length = 10;
+    protocol::RewindTarget target;
+    target.session       = DashboardFixture::kS1;
+    target.turn          = 1;
+    target.boundary_index = 2;
+    target.started_at_ms = 1;
+    target.prompt        = "hello";
+    targets.targets.push_back(target);
+    fixture.harness->install_method_reply(
+        std::string(protocol::method::kSessionRewindTargets),
+        nlohmann::json(targets), 0);
+
+    ASSERT_TRUE(fixture.harness->dispatch_key("escape"));
+    EXPECT_EQ(fixture.harness->model().sessions.at(DashboardFixture::kS1).esc_arm,
+              EscArm::Armed);
+
+    ASSERT_TRUE(fixture.harness->dispatch_key("escape"));
+    drain_fully(*fixture.harness);
+    EXPECT_EQ(fixture.harness->model().mode, UiMode::Rewind);
+}
+
+TEST(Dashboard, AtMentionCompletesWorkspacePaths) {
+    DashboardFixture fixture("ymh-dashboard-mentions");
+    ASSERT_TRUE(fixture.harness->dispatch_key("@"));
+    ASSERT_TRUE(fixture.harness->dispatch_key("a"));
+    SessionUiState* state = fixture.harness->mutable_model().session(DashboardFixture::kS1);
+    ASSERT_NE(state, nullptr);
+    ASSERT_FALSE(state->mention_hints.empty());
+    EXPECT_EQ(state->mention_hints.front().path, "alpha.txt");
+
+    ASSERT_TRUE(fixture.harness->dispatch_key("tab"));
+    EXPECT_EQ(state->input.draft, "@alpha.txt");
+    EXPECT_TRUE(state->mention_hints.empty());
+}
+
+TEST(Dashboard, ShellModeRunsAndSubmitsOutputToTheAgent) {
+    DashboardFixture fixture("ymh-dashboard-shell");
+    fixture.harness->install_method_reply(std::string(protocol::method::kAgentPrompt),
+                                          nlohmann::json::object(), 0);
+
+    fixture.harness->submit("!printf hi");
+    for (int attempt = 0;
+         attempt < 300 &&
+         fixture.harness->submitted_count(std::string(protocol::method::kAgentPrompt)) == 0;
+         ++attempt) {
+        fixture.harness->drain_actions();
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    drain_fully(*fixture.harness);
+    ASSERT_EQ(fixture.harness->submitted_count(
+                  std::string(protocol::method::kAgentPrompt)),
+              1U);
+    const std::optional<nlohmann::json> params =
+        fixture.harness->last_submitted_params(std::string(protocol::method::kAgentPrompt));
+    ASSERT_TRUE(params.has_value());
+    const std::string message = params->at("message").get<std::string>();
+    EXPECT_NE(message.find("hi"), std::string::npos);
+    EXPECT_NE(message.find("Exit: 0"), std::string::npos);
 }
 
 } // namespace

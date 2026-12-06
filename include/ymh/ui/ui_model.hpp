@@ -330,6 +330,13 @@ struct InputModel {
 // 48-D2.1: the Esc-Esc arm. Per-session, never persisted.
 enum class EscArm : std::uint8_t { Disarmed, Armed };
 
+// One entry of the `@path` completion list. The supervisor snapshots it so the
+// renderer stays pure.
+struct MentionHint {
+    std::string path;      // workspace-relative, '/'-separated
+    bool        directory = false;
+};
+
 // One entry of the slash-command completion list, snapshotted into the model so
 // the renderer stays pure (10 §8.2 refinement). 45-D8: `display` is the rendered
 // label (`name` + aliases, e.g. "exit(quit)"). 46-D6: `name` stays the canonical
@@ -366,6 +373,10 @@ struct StatusModel {
     std::string pending_agent;
     // 25-D1/D2/D6/D7
     bool                  plan_active = false;
+    // The session's permission mode (initialised from the deployment baseline,
+    // refreshed by `sandbox.get` and by SandboxModeChanged/ApprovalPolicyChanged).
+    std::string           sandbox_mode;      // empty until the baseline/get arrives
+    std::string           approval_policy = "ask";
     std::optional<double> tps;
     std::uint64_t         context_used_tokens = 0;
     std::uint64_t         context_window_tokens = 0;
@@ -431,6 +442,12 @@ struct SessionUiState {
     // paints it brighter; it is reset to 0 whenever the hint set is rebuilt and
     // moved by ArrowUp/ArrowDown.
     std::size_t command_hint_selected = 0;
+    // Claude Code-style `@path` completion for the current composer token. The
+    // renderer consumes this snapshot; the supervisor rebuilds it on edits.
+    std::vector<MentionHint> mention_hints;
+    std::size_t              mention_hint_selected = 0;
+    // True after Esc dismisses the mention list; the next edit reopens it.
+    bool                     mentions_dismissed = false;
     // 45-D5: true while the list is hidden by Esc; any command-prefix edit clears
     // it (45-I9).
     bool hints_dismissed = false;
@@ -443,6 +460,9 @@ struct SessionUiState {
     // never persisted and never written to the event log.
     EscArm esc_arm = EscArm::Disarmed;
     std::optional<std::chrono::steady_clock::time_point> esc_armed_at;
+    // True when the armed Esc will open the rewind picker on confirmation
+    // (idle + empty composer) rather than cancel an active turn.
+    bool esc_arm_opens_rewind = false;
 
     // 62-D2 (Rev 3): the instant of the last edit to THIS session's composer.
     // Per-session (not model-global) so an edit in one workspace cannot force

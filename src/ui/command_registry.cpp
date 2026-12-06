@@ -161,7 +161,14 @@ CommandRegistry CommandRegistry::builtin() {
             append_system(context, "creating a new session");
         }});
     registry.add(Command{
-        "clear", "clear the conversation view (the log is kept)",
+        "clear", "start a fresh session with an empty context (the old one stays resumable)",
+        [](CommandContext& context, const std::string&) {
+            if (context.create_session) {
+                context.create_session();
+            }
+        }});
+    registry.add(Command{
+        "clear-view", "clear the rendered transcript without starting a new session",
         [](CommandContext& context, const std::string&) {
             if (context.session == nullptr) {
                 return;

@@ -22,6 +22,7 @@
 #include "ymh/core/version.hpp"
 #include "ymh/policy/path_target.hpp"
 #include "ymh/session/session.hpp"
+#include "ymh/ui/permission_mode.hpp"
 #include "ymh/ui/render/diff_renderer.hpp"
 #include "ymh/ui/render/markdown_renderer.hpp"
 #include "ymh/ui/render/render_context.hpp"
@@ -662,6 +663,31 @@ Element render_command_hints(const SessionUiState* active, const Theme& theme) {
     return ftxui::vbox(std::move(rows));
 }
 
+Element render_mention_hints(const SessionUiState* active, const Theme& theme) {
+    if (active == nullptr || active->mention_hints.empty() || active->mentions_dismissed) {
+        return ftxui::text("");
+    }
+    const std::size_t count = active->mention_hints.size();
+    const std::size_t selected =
+        active->mention_hint_selected < count ? active->mention_hint_selected : 0;
+    Elements rows;
+    rows.reserve(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        const MentionHint& hint = active->mention_hints[index];
+        const bool         on   = index == selected;
+        std::string        path = hint.path;
+        if (hint.directory) {
+            path.push_back('/');
+        }
+        Element name = paint(ftxui::text("@" + path), on ? theme.completion_selected
+                                                         : ftxui::Color::Cyan,
+                             theme) |
+                       ftxui::bold;
+        rows.push_back(ftxui::hbox({ftxui::text(on ? "> " : "  "), std::move(name)}));
+    }
+    return ftxui::vbox(std::move(rows));
+}
+
 // 59-D1: the composer wraps the draft across rows and grows up to
 // `kComposerMaxRows`; past the cap a window slides to keep the caret row
 // visible. The former single-line `hbox` clipped the tail off-screen.
@@ -1005,7 +1031,9 @@ Element render_status(const UiModel& model, const SessionUiState* active, const 
         }
     }
 
-    std::string mode = status.plan_active ? "plan" : "build";
+    const PermissionMode permission_mode =
+        permission_mode_from(status.plan_active, status.sandbox_mode);
+    std::string mode{permission_mode_name(permission_mode)};
     if (ftxui::string_width(mode) > avail) {
         mode = ellipsize_text(mode, avail);
     }
@@ -1097,8 +1125,15 @@ Element render_status(const UiModel& model, const SessionUiState* active, const 
     if (!subagent_prefix.empty()) {
         append_segment(ftxui::text(subagent_prefix));
     }
-    append_segment(status.plan_active ? paint(ftxui::text(mode), ftxui::Color::Yellow, theme)
-                                      : ftxui::text(mode));
+    if (permission_mode == PermissionMode::Plan) {
+        append_segment(paint(ftxui::text(mode), ftxui::Color::Yellow, theme));
+    } else if (permission_mode == PermissionMode::ReadOnly) {
+        append_segment(paint(ftxui::text(mode), ftxui::Color::Cyan, theme));
+    } else if (permission_mode == PermissionMode::DangerFullAccess) {
+        append_segment(paint(ftxui::text(mode), ftxui::Color::Red, theme) | ftxui::bold);
+    } else {
+        append_segment(ftxui::text(mode));
+    }
     if (include_state) {
         append_segment(ftxui::text(state));
     }
@@ -1350,10 +1385,20 @@ std::vector<SwitcherRow> switcher_disarmed_rows(const UiModel& model) {
     const SwitcherSourcePolicy& policy = switcher_policy(switcher.source);
     const bool history = policy.r_refreshes;   // the catalog-backed source
     std::vector<SwitcherRow> rows;
+    if (switcher.filter.has_value()) {
+        SwitcherRow search;
+        search.kind = SwitcherRowKind::Note;
+        search.text = "search: " + *switcher.filter +
+                      (switcher.filter->empty() ? std::string{"_"} : std::string{});
+        rows.push_back(std::move(search));
+    }
     if (switcher.workspaces.empty()) {
         SwitcherRow empty;
         if (history && !model.catalog.loaded) {
             empty.text = "loading stored sessions…";
+        } else if (switcher.filter.has_value()) {
+            empty.text = history ? "(no matching stored sessions)"
+                                 : "(no matching live sessions)";
         } else {
             empty.text = policy.empty_state;
         }
@@ -2149,9 +2194,18 @@ Element render_dashboard(const UiModel& model, TerminalSize size, const Theme& t
     Elements root;
     root.push_back(ftxui::text(std::string(policy.heading)) | ftxui::bold);
     root.push_back(ftxui::text(dashboard_summary(counts, narrow)) | ftxui::dim);
+    if (model.switcher.filter.has_value()) {
+        root.push_back(ftxui::text("search: " + *model.switcher.filter +
+                                   (model.switcher.filter->empty() ? std::string{"_"}
+                                                                   : std::string{})) |
+                       ftxui::dim);
+    }
 
     if (dashboard.rows.empty()) {
-        root.push_back(ftxui::text(std::string(policy.empty_state)) | ftxui::dim);
+        root.push_back(ftxui::text(model.switcher.filter.has_value()
+                                       ? std::string{"No matching sessions."}
+                                       : std::string(policy.empty_state)) |
+                       ftxui::dim);
         root.push_back(ftxui::text(narrow ? "Enter attach | Esc close"
                                           : std::string(policy.footer)) |
                        ftxui::dim);
@@ -2210,7 +2264,7 @@ Element render_dashboard(const UiModel& model, TerminalSize size, const Theme& t
         }
     }
 
-    int list_space = size.height - 3;
+    int list_space = size.height - 3 - (model.switcher.filter.has_value() ? 1 : 0);
     if (list_space < 1) {
         list_space = 1;
     }
@@ -2446,6 +2500,10 @@ Element build_ui(const UiModel& model, TerminalSize size, const Theme& theme,
     }
     if (composer != nullptr && !composer->command_hints.empty()) {
         below.push_back(render_command_hints(composer, theme));
+    }
+    if (composer != nullptr && !composer->mention_hints.empty() &&
+        !composer->mentions_dismissed) {
+        below.push_back(render_mention_hints(composer, theme));
     }
     // The vbox below is wrapped in `ftxui::border`, so the row content has
     // `size.width - 2` columns available; the status fit math must use that

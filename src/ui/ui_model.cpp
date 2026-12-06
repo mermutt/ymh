@@ -33,7 +33,7 @@ std::string display_model(const ymh::Config& config, const std::string& model_id
 constexpr SwitcherSourcePolicy kSwitcherPolicy[3] = {
     {.window_title = "workspaces",
      .heading = "Sessions",
-     .footer = "Up/Down move | Enter attach | Ctrl+D delete | Esc close | Ctrl+C twice quit",
+     .footer = "type to search | Up/Down move | Enter attach | Ctrl+D delete | Esc clear/close | Ctrl+C twice quit",
      .empty_state = "No live sessions.",
      .enter = SwitcherEnter::Focus,
      .ctrl_d_enabled = true,
@@ -42,7 +42,7 @@ constexpr SwitcherSourcePolicy kSwitcherPolicy[3] = {
      .r_refreshes = false},
     {.window_title = "resume",
      .heading = "resume",
-     .footer = "stored sessions · r refresh · Ctrl+D delete · Enter resume · Esc close",
+     .footer = "type to search · Ctrl+R refresh · Ctrl+D delete · Enter resume · Esc clear/close",
      .empty_state = "(no stored sessions)",
      .enter = SwitcherEnter::Resume,
      .ctrl_d_enabled = true,
@@ -938,6 +938,21 @@ const char* dashboard_status_label(DashboardStatus status) noexcept {
 
 namespace {
 
+std::string ascii_lower_copy(std::string_view text) {
+    std::string lower{text};
+    for (char& c : lower) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return lower;
+}
+
+bool contains_ci(std::string_view haystack, std::string_view needle) {
+    if (needle.empty()) {
+        return true;
+    }
+    return ascii_lower_copy(haystack).find(ascii_lower_copy(needle)) != std::string::npos;
+}
+
 int ascii_ci_compare(const std::string& left, const std::string& right) {
     const std::size_t size = std::min(left.size(), right.size());
     for (std::size_t index = 0; index < size; ++index) {
@@ -1466,6 +1481,7 @@ void UiModel::disarm(const SessionId& id) {
         return;
     }
     it->second.esc_arm = EscArm::Disarmed;
+    it->second.esc_arm_opens_rewind = false;
     it->second.esc_armed_at.reset();
     dirty.mark(id, UiDirtyFlag::Input);
 }
@@ -2148,6 +2164,12 @@ void UiModel::apply(const UiEvent& event) {
                 state.status.plan_active = e.active;
                 clear_plan_notices(*this);
                 dirty.mark(e.session, UiDirtyFlag::Status);
+            } else if constexpr (std::is_same_v<T, SandboxModeChanged>) {
+                state.status.sandbox_mode = e.mode;
+                dirty.mark(e.session, UiDirtyFlag::Status);
+            } else if constexpr (std::is_same_v<T, ApprovalPolicyChanged>) {
+                state.status.approval_policy = e.policy;
+                dirty.mark(e.session, UiDirtyFlag::Status);
             } else if constexpr (std::is_same_v<T, ModelChanged>) {
                 ResolvedModel resolved;
                 resolved.model_name = e.model_name;
@@ -2267,6 +2289,7 @@ void UiModel::focusSessionIn(const WorkspaceId& workspace, const SessionId& id) 
             sessions.find(previous_workspace->second.activeSessionId());
         if (previous != sessions.end()) {
             previous->second.esc_arm = EscArm::Disarmed;
+            previous->second.esc_arm_opens_rewind = false;
             previous->second.esc_armed_at.reset();
         }
     }
@@ -2402,8 +2425,8 @@ void SwitcherOverlayModel::openLive(const UiModel& model, bool include_focused) 
                 continue;
             }
             const bool matches =
-                !filtering || cell.title.find(*filter) != std::string::npos ||
-                cell.id.value.find(*filter) != std::string::npos;
+                !filtering || contains_ci(cell.title, *filter) ||
+                contains_ci(cell.id.value, *filter);
             if (!matches) {
                 continue;
             }
@@ -2418,7 +2441,7 @@ void SwitcherOverlayModel::openLive(const UiModel& model, bool include_focused) 
             node.sessions.push_back(std::move(session));
         }
         node.sessions_hidden_by_focus = hidden_by_focus > 0 && node.sessions.empty();
-        if (filtering && node.sessions.empty() && node.title.find(*filter) == std::string::npos) {
+        if (filtering && node.sessions.empty() && !contains_ci(node.title, *filter)) {
             continue;
         }
         workspaces.push_back(std::move(node));
@@ -2485,8 +2508,8 @@ void SwitcherOverlayModel::openHistory(const UiModel& model) {
                 continue;
             }
             const bool matches =
-                !filtering || entry.title.find(*filter) != std::string::npos ||
-                entry.id.value.find(*filter) != std::string::npos;
+                !filtering || contains_ci(entry.title, *filter) ||
+                contains_ci(entry.id.value, *filter);
             if (entry.id == focused && !focused.value.empty()) {
                 if (matches) {
                     ++hidden_by_focus;
@@ -2507,7 +2530,7 @@ void SwitcherOverlayModel::openHistory(const UiModel& model) {
             node.sessions.push_back(std::move(session));
         }
         node.sessions_hidden_by_focus = hidden_by_focus > 0 && node.sessions.empty();
-        if (filtering && node.sessions.empty() && node.title.find(*filter) == std::string::npos) {
+        if (filtering && node.sessions.empty() && !contains_ci(node.title, *filter)) {
             continue;
         }
         // 22 §3.7 (SW17): History sessions are `updated_at` desc, `id` asc.
