@@ -546,15 +546,21 @@ void WatchService::fire(const WatchSpec& spec) {
         return;
     }
 
-    Message message;
-    message.role = Role::User;
-    ContentBlock block;
-    block.kind = ContentBlockKind::Text;
-    block.text = spec.prompt;
-    message.content.push_back(std::move(block));
-    message.source = plugin_message_source("watch", ContextFormed{});
-    if (agent->send(std::move(message)) != InboxResult::Accepted) {
-        logger_.warn("watch: prompt for " + spec.session.value + " was not accepted");
+    try {
+        Message message;
+        message.role = Role::User;
+        ContentBlock block;
+        block.kind = ContentBlockKind::Text;
+        block.text = spec.prompt;
+        message.content.push_back(std::move(block));
+        message.source = plugin_message_source("watch", ContextFormed{});
+        if (agent->send(std::move(message)) != InboxResult::Accepted) {
+            logger_.warn("watch: prompt for " + spec.session.value + " was not accepted");
+        }
+    } catch (const std::exception& error) {
+        // A watch is advisory: a lost lease or store failure must never take
+        // down the daemon from its worker thread.
+        logger_.warn("watch: prompt for " + spec.session.value + " failed: " + error.what());
     }
 }
 

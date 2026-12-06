@@ -544,14 +544,37 @@ public:
         WatchService::Resume resume_watch;
         if (attach_permission_resolver) {
             resume_watch = [this](const SessionId& session) {
-                if (agents_->findShared(session) != nullptr) {
-                    return;
-                }
-                const std::expected<AgentId, AgentError> resumed = agents_->resume(session);
-                if (!resumed.has_value()) {
+                try {
+                    // `AgentRegistry::resume` only loads the session; the watch
+                    // worker appends its prompt through this process, so it must
+                    // also hold the session lease. HostRuntime::resumeSession
+                    // does this explicitly; the watch path bypasses it.
+                    const auto acquire_watch_lease = [this](const SessionId& id) {
+                        return persistence_ == nullptr || persistence_->acquireLease(id);
+                    };
+                    if (agents_->findShared(session) != nullptr) {
+                        if (!acquire_watch_lease(session)) {
+                            category_logger(LogCategory::Agent)
+                                .warn("watch: cannot acquire session lease " + session.value);
+                        }
+                        return;
+                    }
+                    const std::expected<AgentId, AgentError> resumed =
+                        agents_->resume(session);
+                    if (!resumed.has_value()) {
+                        category_logger(LogCategory::Agent)
+                            .warn("watch: cannot reopen session " + session.value + ": " +
+                                  resumed.error().detail);
+                        return;
+                    }
+                    if (!acquire_watch_lease(session)) {
+                        category_logger(LogCategory::Agent)
+                            .warn("watch: cannot acquire session lease " + session.value);
+                    }
+                } catch (const std::exception& error) {
                     category_logger(LogCategory::Agent)
                         .warn("watch: cannot reopen session " + session.value + ": " +
-                              resumed.error().detail);
+                              error.what());
                 }
             };
         }

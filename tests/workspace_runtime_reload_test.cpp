@@ -1,15 +1,19 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <string>
 
 #include "test_support.hpp"
 
+#include "ymh/agent/agent_registry.hpp"
+#include "ymh/agent/watch_service.hpp"
 #include "ymh/agent/workspace_runtime.hpp"
 #include "ymh/config/config.hpp"
 #include "ymh/llm/fake_llm.hpp"
 #include "ymh/policy/permission_policy.hpp"
+#include "ymh/session/session_manager.hpp"
 
 namespace {
 
@@ -80,6 +84,9 @@ struct RuntimeFixture {
         options.root        = workspace.root;
         options.config_path = config_path;
         options.boot_id     = BootId{"test-boot"};
+        // The supervisor host attaches a resolver; watches only resume when it
+        // is present, so mirror that here.
+        options.attach_permission_resolver = true;
         options.provider_factory = [](const LLMProviderConfig&) -> std::unique_ptr<LLMProvider> {
             return std::make_unique<FakeLLM>(FakeScript{});
         };
@@ -103,6 +110,41 @@ TEST(WorkspaceRuntimeReload, PermissionEditAppliesWithoutRestart) {
 
     // Unchanged files are a no-op.
     EXPECT_FALSE(runtime->reload_permissions());
+}
+
+TEST(WorkspaceRuntimeReload, WatchResumeAcquiresTheSessionLease) {
+    RuntimeFixture fixture;
+    SessionId      session;
+    {
+        std::unique_ptr<WorkspaceRuntime> runtime = fixture.create();
+        ASSERT_NE(runtime, nullptr);
+        SessionOptions options;
+        options.cwd   = fixture.workspace.root;
+        options.model = "fake-model";
+        options.title = "watch";
+        session       = runtime->sessions().createSession(options);
+    }
+
+    WatchSpec watch;
+    watch.parent  = SessionId{"11111111-1111-4111-8111-111111111111"};
+    watch.session = session;
+    watch.every   = std::chrono::seconds{60};
+    watch.prompt  = "check";
+    {
+        std::ofstream stream{fixture.workspace.root / ".ymh" / "watches.json",
+                             std::ios::binary | std::ios::trunc};
+        ASSERT_TRUE(stream.good());
+        stream << serialize_watch_state({watch});
+        ASSERT_TRUE(stream.good());
+    }
+
+    std::unique_ptr<WorkspaceRuntime> runtime = fixture.create();
+    ASSERT_NE(runtime, nullptr);
+    EXPECT_FALSE(runtime->store().isLeaseHolder(session));
+
+    runtime->resume_watches();
+    EXPECT_TRUE(runtime->store().isLeaseHolder(session));
+    EXPECT_NE(runtime->agents().findShared(session), nullptr);
 }
 
 TEST(WorkspaceRuntimeReload, InvalidEditKeepsTheLastGoodPolicy) {

@@ -21,6 +21,7 @@
 #include "ymh/execution/output.hpp"
 #include "ymh/execution/resource_governor.hpp"
 #include "ymh/policy/permission_policy.hpp"
+#include "ymh/session/errors.hpp"
 #include "ymh/session/session_persistence.hpp"
 #include "ymh/tools/tool_context.hpp"
 #include "ymh/transport/protocol.hpp"
@@ -46,6 +47,9 @@ public:
     bool hasPendingWork() const noexcept override { return pending_; }
 
     InboxResult send(Message message) override {
+        if (throw_on_send) {
+            throw LeaseLost{"not the lease holder for session " + session_.value};
+        }
         sent_.push_back(std::move(message));
         return InboxResult::Accepted;
     }
@@ -62,6 +66,7 @@ public:
     AgentState state_ = AgentState::Idle;
     bool       pending_ = false;
     bool       disposed_ = false;
+    bool       throw_on_send = false;
 
 private:
     SessionId           session_;
@@ -373,6 +378,26 @@ TEST(WatchService, FiresOnlyWhenTheAgentIsIdle) {
     agent->state_ = AgentState::Idle;
     service.tick(base + std::chrono::seconds{33});
     EXPECT_EQ(agent->sent().size(), 2U);
+}
+
+TEST(WatchService, FireSurvivesALeaseLostAppend) {
+    TempWorkspace workspace;
+    NullLogger    logger;
+    const SessionId session{"45454545-4545-4545-8545-454545454545"};
+    auto            agent = std::make_shared<FakeAgent>(session);
+    agent->throw_on_send  = true;
+    WatchService service(
+        [agent](const SessionId& id) {
+            return id.value == agent->session().value ? std::static_pointer_cast<Agent>(agent)
+                                                      : std::shared_ptr<Agent>{};
+        },
+        workspace.root / ".ymh" / "watches.json", logger, false);
+
+    ASSERT_TRUE(service.set(session, std::chrono::seconds{10}, "check mchat"));
+    // A lost lease from the worker must be contained, not terminate the daemon.
+    EXPECT_NO_THROW(service.tick(std::chrono::steady_clock::now() +
+                                 std::chrono::seconds{11}));
+    EXPECT_TRUE(agent->sent().empty());
 }
 
 class WatchToolTest : public ::testing::Test {
