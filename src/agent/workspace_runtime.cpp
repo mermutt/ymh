@@ -828,8 +828,9 @@ WorkspaceRuntime::create(WorkspaceRuntimeOptions options) {
             "workspace root is not a directory: " + options.root.string()});
     }
 
-    std::unique_ptr<SessionStore> store;
-    SessionPersistence*           persistence = nullptr;
+    std::unique_ptr<SessionStore>    store;
+    SessionPersistence*              persistence = nullptr;
+    std::optional<ProjectRecord>     project_record;
     if (options.store_factory) {
         try {
             store = options.store_factory();
@@ -848,18 +849,26 @@ WorkspaceRuntime::create(WorkspaceRuntimeOptions options) {
         persistence_config.boot_id        = options.boot_id;
         persistence_config.build          = options.build;
         persistence_config.config_digest  = options.config_digest;
-        if (options.use_global_session_store) {
+        if (options.use_global_session_store || options.project_id.has_value()) {
             try {
-                const ProjectRecord project = resolve_project(
-                    options.root, options.root.filename().empty()
-                                      ? std::string{}
-                                      : options.root.filename().string());
+                ProjectRecord project;
+                if (options.project_id.has_value()) {
+                    project.id    = *options.project_id;
+                    project.root  = options.root;
+                    project.title = options.root.filename().string();
+                } else {
+                    project = resolve_project(
+                        options.root, options.root.filename().empty()
+                                          ? std::string{}
+                                          : options.root.filename().string());
+                }
                 if (!migrate_legacy_project_store(project)) {
                     return std::unexpected(WorkspaceRuntimeError{
                         WorkspaceRuntimeErrorCode::WorkspaceBusy,
                         "legacy session store is owned by another process"});
                 }
                 persistence_config.db_path = project_dir(project.id) / "sessions.db";
+                project_record             = std::move(project);
             } catch (const std::exception& project_error) {
                 return std::unexpected(WorkspaceRuntimeError{
                     WorkspaceRuntimeErrorCode::StoreUnavailable, project_error.what()});
@@ -891,10 +900,15 @@ WorkspaceRuntime::create(WorkspaceRuntimeOptions options) {
     LLMProviderConfig  provider_config = to_provider_config(options.config);
     if (options.config.logging.llm_transcript) {
         LlmTranscriptOptions transcript_options;
-        transcript_options.directory = options.config.logging.transcript_dir.empty()
-                                           ? options.root / ".ymh" / "transcripts"
-                                           : std::filesystem::path{
-                                                 options.config.logging.transcript_dir};
+        if (!options.config.logging.transcript_dir.empty()) {
+            transcript_options.directory =
+                std::filesystem::path{options.config.logging.transcript_dir};
+        } else if (project_record.has_value()) {
+            transcript_options.directory =
+                project_dir(project_record->id) / "transcripts";
+        } else {
+            transcript_options.directory = options.root / ".ymh" / "transcripts";
+        }
         provider_config.transcript =
             std::make_shared<LlmTranscript>(std::move(transcript_options));
     }

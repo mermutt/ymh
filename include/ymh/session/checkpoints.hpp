@@ -100,6 +100,11 @@ public:
     // `checkpoint_blob_id` (injected for tests).
     explicit CheckpointStore(std::filesystem::path workspace_root,
                              std::function<std::string(std::string_view)> hash = {});
+    // The checkpoint blobs/index live outside the project (global project
+    // store); `workspace_root` remains the restore confinement root.
+    CheckpointStore(std::filesystem::path workspace_root,
+                    std::filesystem::path checkpoint_dir,
+                    std::function<std::string(std::string_view)> hash = {});
 
     void capture(const SessionId&, TurnId,
                  const std::vector<std::filesystem::path>&,

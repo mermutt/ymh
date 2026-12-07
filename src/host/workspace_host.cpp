@@ -54,6 +54,7 @@
 #include "ymh/policy/permission_policy.hpp"
 #include "ymh/registry/liveness.hpp"
 #include "ymh/session/checkpoints.hpp"
+#include "ymh/session/project_store.hpp"
 #include "ymh/session/session_manager.hpp"
 #include "ymh/transport/host_connection.hpp"
 #include "ymh/transport/protocol_server.hpp"
@@ -695,6 +696,7 @@ private:
     std::filesystem::path saved_cwd_;
     bool                  chdir_done_ = false;
     bool                  db_preexisted_ = false;
+    std::optional<ProjectRecord> project_;
 
     HostBootId   boot_id_;
     HostClaim    claim_;
@@ -889,6 +891,15 @@ HostExitCode WorkspaceHost::Impl::startup() {
     }
     grant_store_ = open_file_grant_store(canonical_root_ / ".ymh" / "permissions.jsonc",
                                          record->id.value);
+    if (config_.store_factory == nullptr) {
+        try {
+            project_ = resolve_project(canonical_root_, record->displayTitle);
+        } catch (const std::exception& project_error) {
+            std::fprintf(stderr, "ymh --host: project store setup failed: %s\n",
+                         project_error.what());
+            return HostExitCode::StartupRejected;
+        }
+    }
 
     WorkspaceRuntimeOptions runtime_options;
     runtime_options.config                = config_.config;
@@ -902,6 +913,9 @@ HostExitCode WorkspaceHost::Impl::startup() {
     runtime_options.attach_permission_resolver = true;
     runtime_options.store_factory         = config_.store_factory;
     runtime_options.use_global_session_store = config_.store_factory == nullptr;
+    runtime_options.project_id = project_.has_value()
+                                     ? std::optional<ProjectId>{project_->id}
+                                     : std::nullopt;
     runtime_options.provider_factory      = config_.provider_factory;
     runtime_options.executor              = executor_.get();
     runtime_options.grant_store           = grant_store_.get();
@@ -957,7 +971,12 @@ HostExitCode WorkspaceHost::Impl::startup() {
     host_runtime_->setShutdownHook(
         [this](ShutdownReason reason) { requestShutdown(reason); });
 
-    checkpoints_ = std::make_unique<CheckpointStore>(canonical_root_);
+    if (project_.has_value()) {
+        checkpoints_ = std::make_unique<CheckpointStore>(
+            canonical_root_, project_dir(project_->id) / "checkpoints");
+    } else {
+        checkpoints_ = std::make_unique<CheckpointStore>(canonical_root_);
+    }
     std::set<SessionId> live_sessions;
     for (const SessionHeader& header : runtime_->store().list()) {
         live_sessions.insert(header.id);

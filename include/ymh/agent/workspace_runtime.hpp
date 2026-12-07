@@ -30,6 +30,7 @@
 
 #include "ymh/config/config.hpp"
 #include "ymh/mcp/mcp_client.hpp"
+#include "ymh/session/project_store.hpp"
 #include "ymh/session/session_persistence.hpp"
 
 namespace ymh {
@@ -60,6 +61,7 @@ class WorkspaceRoots;
 struct AgentConfig;
 struct CompactionPolicy;
 struct LLMProviderConfig;
+struct ProjectId;
 struct SessionId;
 
 // Failure surface of `make_workspace_runtime` (04 §3.3 step 6). Codes mirror
@@ -101,6 +103,9 @@ struct WorkspaceRuntimeOptions {
     // `<root>/.ymh/sessions.lock`, so one daemon still owns the directory.
     // Tests with `store_factory` and legacy callers leave this false.
     bool use_global_session_store = false;
+    // Resolved by the host to avoid a second index lookup; when present it
+    // implies the global session store and the global transcript directory.
+    std::optional<ProjectId> project_id;
 
     // When true, the owned `PermissionGate` is attached to `AgentServices`
     // (the interactive TUI path). When false, the loop consults the policy

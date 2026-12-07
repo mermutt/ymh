@@ -195,8 +195,14 @@ std::string workspace_relative(const std::filesystem::path& workspace_root,
 
 CheckpointStore::CheckpointStore(std::filesystem::path workspace_root,
                                  std::function<std::string(std::string_view)> hash)
+    : CheckpointStore(workspace_root, workspace_root / ".ymh" / "checkpoints",
+                      std::move(hash)) {}
+
+CheckpointStore::CheckpointStore(std::filesystem::path workspace_root,
+                                 std::filesystem::path checkpoint_dir,
+                                 std::function<std::string(std::string_view)> hash)
     : workspace_root_(std::move(workspace_root)),
-      store_dir_(workspace_root_ / ".ymh" / "checkpoints"),
+      store_dir_(std::move(checkpoint_dir)),
       hash_(hash ? std::move(hash)
                  : std::function<std::string(std::string_view)>(&checkpoint_blob_id)) {}
 

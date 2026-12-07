@@ -398,6 +398,28 @@ bool migrate_legacy_project_store(const ProjectRecord& project) {
                 ok = false;
             }
         }
+        const auto move_legacy_tree = [&](std::string_view name) {
+            const std::filesystem::path legacy = project.root / ".ymh" / std::string{name};
+            const std::filesystem::path global = project_dir(project.id) / std::string{name};
+            std::error_code             tree_error;
+            if (!std::filesystem::is_directory(legacy, tree_error) || tree_error ||
+                std::filesystem::exists(global, tree_error)) {
+                return;
+            }
+            std::filesystem::copy(legacy, global,
+                                  std::filesystem::copy_options::recursive |
+                                      std::filesystem::copy_options::copy_symlinks,
+                                  tree_error);
+            if (tree_error) {
+                ok = false;
+                return;
+            }
+            std::filesystem::remove_all(legacy, tree_error);
+        };
+        if (ok) {
+            move_legacy_tree("checkpoints");
+            move_legacy_tree("transcripts");
+        }
     } catch (...) {
         ok = false;
     }
