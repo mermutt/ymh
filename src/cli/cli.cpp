@@ -126,7 +126,7 @@ void add_common(CLI::App& app, CliInvocation& invocation) {
     app.add_flag("-V,--version", invocation.version_requested, "Print version and exit");
     app.add_option("--resume", invocation.session, "Resume session ID");
     app.add_flag("--new", invocation.new_session, "Force a new session");
-    app.add_option("--workspace", invocation.workspace, "Workspace root (default: cwd)");
+    app.add_option("--root", invocation.workspace, "Project root (default: cwd)");
     app.add_option("--config", invocation.config_path, "Global config file override");
     app.add_option("--model", invocation.model, "Override the model");
     app.add_option("--endpoint", invocation.endpoint, "Select a named endpoint (literal-id path)");
@@ -1455,7 +1455,7 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
     run->add_option("--image", invocation.images,
                     "Attach an image file or http(s) URL to the task (repeatable)");
 
-    CLI::App* list = app.add_subcommand("list", "List sessions in the workspace");
+    CLI::App* list = app.add_subcommand("list", "List sessions in the project");
     add_common(*list, invocation);
 
     std::string show_session;
@@ -1492,7 +1492,7 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
     daemon_stop->add_flag("--force", daemon_stop_force,
                           "Stop live owners and escalate a wedged daemon (SIGTERM/SIGKILL)");
 
-    CLI::App* doctor = app.add_subcommand("doctor", "Diagnose workspace ownership integrity");
+    CLI::App* doctor = app.add_subcommand("doctor", "Diagnose daemon ownership integrity");
     add_common(*doctor, invocation);
     doctor->add_flag("--json", invocation.doctor_json, "Machine-readable JSON output (88 §6.2)");
 
@@ -1509,7 +1509,7 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
     session_prune->add_flag("--empty", session_prune_empty, "Select unprompted root sessions");
     session_prune->add_option("--keep", session_prune_keep, "Keep the N most-recent sessions");
     session_prune->add_flag("--all", session_prune_all, "Target every registered workspace");
-    session_prune->add_option("--workspace", session_prune_workspace, "Target one workspace");
+    session_prune->add_option("--project", session_prune_workspace, "Target one project root");
     session_prune->add_flag("--yes", session_prune_yes, "Apply (default: dry run)");
     session_prune->add_flag("--force", session_prune_force, "Allow the active session");
     session_prune->add_flag("--json", session_prune_json, "Machine-readable output");

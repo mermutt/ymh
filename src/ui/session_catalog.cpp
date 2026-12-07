@@ -91,7 +91,12 @@ WorkspaceHistory read_workspace_history(const WorkspaceRecord& record, bool live
     }
     const std::filesystem::path ymh_dir = ymh_dir_of(record.canonicalPath);
     const std::filesystem::path db_path = db_path_of(record.canonicalPath);
-    const std::optional<ProjectRecord> project = find_project_by_root(record.canonicalPath);
+    std::optional<ProjectRecord> project;
+    try {
+        project = find_project_by_root(record.canonicalPath);
+    } catch (const std::exception&) {
+        // A missing/broken global index falls back to the legacy store.
+    }
     const bool global_store =
         project.has_value() &&
         std::filesystem::is_directory(project_sessions_root(project->id), error) && !error;
