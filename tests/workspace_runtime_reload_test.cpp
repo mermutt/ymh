@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -74,7 +75,7 @@ struct RuntimeFixture {
         fs::create_directories(workspace.root / ".ymh");
     }
 
-    std::unique_ptr<WorkspaceRuntime> create() {
+    std::unique_ptr<WorkspaceRuntime> create(bool global_store = false) {
         ConfigPaths paths;
         paths.global    = config_path;
         paths.workspace = workspace_config_path(workspace.root);
@@ -87,6 +88,7 @@ struct RuntimeFixture {
         // The supervisor host attaches a resolver; watches only resume when it
         // is present, so mirror that here.
         options.attach_permission_resolver = true;
+        options.use_global_session_store    = global_store;
         options.provider_factory = [](const LLMProviderConfig&) -> std::unique_ptr<LLMProvider> {
             return std::make_unique<FakeLLM>(FakeScript{});
         };
@@ -145,6 +147,37 @@ TEST(WorkspaceRuntimeReload, WatchResumeAcquiresTheSessionLease) {
     runtime->resume_watches();
     EXPECT_TRUE(runtime->store().isLeaseHolder(session));
     EXPECT_NE(runtime->agents().findShared(session), nullptr);
+}
+
+TEST(WorkspaceRuntimeReload, GlobalStoreWritesSessionsUnderHome) {
+    RuntimeFixture fixture;
+    const fs::path home = fixture.workspace.root / "home";
+    fs::create_directories(home);
+    const char* previous = std::getenv("HOME");
+    const std::string previous_home = previous == nullptr ? std::string{} : previous;
+    ::setenv("HOME", home.c_str(), 1);
+
+    SessionId session;
+    {
+        std::unique_ptr<WorkspaceRuntime> runtime = fixture.create(true);
+        ASSERT_NE(runtime, nullptr);
+        SessionOptions options;
+        options.cwd   = fixture.workspace.root;
+        options.model = "fake-model";
+        options.title = "global";
+        session       = runtime->sessions().createSession(options);
+    }
+
+    const ProjectRecord project = resolve_project(fixture.workspace.root, "global");
+    EXPECT_TRUE(fs::is_regular_file(project_sessions_root(project.id) / session.value /
+                                    "events.jsonl"));
+    EXPECT_FALSE(fs::exists(fixture.workspace.root / ".ymh" / "sessions" / session.value));
+
+    if (previous_home.empty()) {
+        ::unsetenv("HOME");
+    } else {
+        ::setenv("HOME", previous_home.c_str(), 1);
+    }
 }
 
 TEST(WorkspaceRuntimeReload, InvalidEditKeepsTheLastGoodPolicy) {
