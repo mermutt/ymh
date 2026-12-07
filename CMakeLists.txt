@@ -304,6 +304,7 @@ add_library(ymh_session STATIC
     src/session/plan_mode.cpp
     src/session/permissions_state.cpp
     src/session/checkpoints.cpp
+    src/session/project_store.cpp
     src/session/tool_result_text.cpp
 )
 add_library(ymh::session ALIAS ymh_session)

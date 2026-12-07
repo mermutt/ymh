@@ -1,0 +1,65 @@
+#pragma once
+
+// User-global project/session index, Claude-Code-style.
+//
+// A project is not a lifecycle object. It is a durable UUID plus a canonical
+// root and title. `<root>/.ymh/project` is a pointer cache so a moved project
+// can recover its history; if the pointer is absent, the canonical root match
+// in `~/.ymh/projects/*/project.json` is authoritative.
+//
+// Sessions live under `~/.ymh/projects/<id>/sessions/`. Project policy
+// (permissions, watches, skills, handoffs) stays under `<root>/.ymh/`.
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace ymh {
+
+struct ProjectId {
+    std::string value;
+
+    auto operator<=>(const ProjectId&) const = default;
+};
+
+struct ProjectRecord {
+    ProjectId                  id;
+    std::filesystem::path      root;
+    std::string                title;
+    std::int64_t               createdAt = 0;
+    std::int64_t               updatedAt = 0;
+};
+
+// `$HOME/.ymh`; throws when HOME is unset. The root is created 0700 on demand.
+[[nodiscard]] std::filesystem::path global_project_root();
+[[nodiscard]] std::filesystem::path projects_root();
+[[nodiscard]] std::filesystem::path project_dir(const ProjectId& id);
+[[nodiscard]] std::filesystem::path project_metadata_path(const ProjectId& id);
+[[nodiscard]] std::filesystem::path project_sessions_root(const ProjectId& id);
+[[nodiscard]] std::filesystem::path project_store_lock_path(const ProjectId& id);
+[[nodiscard]] std::filesystem::path project_pointer_path(const std::filesystem::path& root);
+
+[[nodiscard]] ProjectId make_project_id();
+
+// A stable runtime directory component derived from the canonical root. Never
+// used as durable identity; it only names the per-daemon runtime directory.
+[[nodiscard]] std::string runtime_key_for_root(const std::filesystem::path& root);
+
+[[nodiscard]] std::optional<ProjectRecord> load_project(const ProjectId& id);
+[[nodiscard]] std::optional<ProjectRecord> find_project_by_root(
+    const std::filesystem::path& root);
+[[nodiscard]] std::vector<ProjectRecord> list_projects();
+
+// Resolve the project for `root`:
+//   1. `<root>/.ymh/project` pointer, updating a moved root;
+//   2. canonical-root match in the global index;
+//   3. a new UUID.
+// Creates `~/.ymh/projects/<id>` and the pointer. Refuses `$HOME` and roots
+// inside the global store.
+[[nodiscard]] ProjectRecord resolve_project(const std::filesystem::path& root,
+                                            std::string_view               title);
+
+} // namespace ymh

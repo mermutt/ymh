@@ -24,3 +24,6 @@ __pycache__/
 
 # ymh per-workspace state (sessions.db, sessions.lock, host.sock, host.log)
 .ymh/
+
+# Deepwork local state
+.slim/deepwork/

@@ -1,0 +1,122 @@
+// User-global project identity: UUID + canonical root + pointer cache.
+
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include "test_support.hpp"
+#include "ymh/session/project_store.hpp"
+
+namespace {
+
+using namespace ymh;
+namespace fs = std::filesystem;
+
+class ProjectStoreTest : public ::testing::Test {
+protected:
+    ProjectStoreTest() : previous_home_(std::getenv("HOME") == nullptr
+                                            ? std::string{}
+                                            : std::getenv("HOME")) {
+        const std::string home = workspace_.root / "home";
+        fs::create_directories(home);
+        ::setenv("HOME", home.c_str(), 1);
+    }
+
+    ~ProjectStoreTest() override {
+        if (previous_home_.empty()) {
+            ::unsetenv("HOME");
+        } else {
+            ::setenv("HOME", previous_home_.c_str(), 1);
+        }
+    }
+
+    ymh_test::TempWorkspace workspace_;
+    std::string            previous_home_;
+};
+
+TEST_F(ProjectStoreTest, ResolveCreatesUuidMetadataAndPointer) {
+    const fs::path root = workspace_.root / "project";
+    fs::create_directories(root);
+
+    const ProjectRecord project = resolve_project(root, "example");
+    EXPECT_FALSE(project.id.value.empty());
+    EXPECT_EQ(project.root, fs::canonical(root));
+    EXPECT_EQ(project.title, "example");
+    EXPECT_TRUE(fs::is_regular_file(project_metadata_path(project.id)));
+    EXPECT_TRUE(fs::is_regular_file(project_pointer_path(root)));
+
+    const std::optional<ProjectRecord> loaded = load_project(project.id);
+    ASSERT_TRUE(loaded.has_value());
+    EXPECT_EQ(loaded->root, fs::canonical(root));
+
+    const std::optional<ProjectRecord> by_root = find_project_by_root(root);
+    ASSERT_TRUE(by_root.has_value());
+    EXPECT_EQ(by_root->id, project.id);
+
+    const ProjectRecord again = resolve_project(root, "ignored");
+    EXPECT_EQ(again.id, project.id);
+}
+
+TEST_F(ProjectStoreTest, RootMatchRecoversAfterPointerDeletion) {
+    const fs::path root = workspace_.root / "project";
+    fs::create_directories(root);
+    const ProjectRecord project = resolve_project(root, "example");
+
+    fs::remove(project_pointer_path(root));
+    const ProjectRecord again = resolve_project(root, "example");
+    EXPECT_EQ(again.id, project.id);
+    EXPECT_TRUE(fs::is_regular_file(project_pointer_path(root)));
+}
+
+TEST_F(ProjectStoreTest, MovedRootUsesThePointerAndUpdatesMetadata) {
+    const fs::path old_root = workspace_.root / "old";
+    fs::create_directories(old_root);
+    const ProjectRecord project = resolve_project(old_root, "moved");
+
+    const fs::path new_root = workspace_.root / "new";
+    fs::rename(old_root, new_root);
+
+    const ProjectRecord moved = resolve_project(new_root, "moved");
+    EXPECT_EQ(moved.id, project.id);
+    EXPECT_EQ(moved.root, fs::canonical(new_root));
+    const std::optional<ProjectRecord> loaded = load_project(project.id);
+    ASSERT_TRUE(loaded.has_value());
+    EXPECT_EQ(loaded->root, fs::canonical(new_root));
+}
+
+TEST_F(ProjectStoreTest, RefusesHomeAndTheGlobalStore) {
+    EXPECT_THROW(static_cast<void>(resolve_project(fs::path{std::getenv("HOME")}, "home")),
+                 std::runtime_error);
+    const fs::path global = global_project_root();
+    fs::create_directories(global / "nested");
+    EXPECT_THROW(static_cast<void>(resolve_project(global, "global")), std::runtime_error);
+    EXPECT_THROW(static_cast<void>(resolve_project(global / "nested", "nested")),
+                 std::runtime_error);
+}
+
+TEST_F(ProjectStoreTest, RuntimeKeyIsStableAndPathIndependent) {
+    const fs::path root = workspace_.root / "project";
+    fs::create_directories(root);
+    const std::string first = runtime_key_for_root(root);
+    const std::string second = runtime_key_for_root(root / ".");
+    EXPECT_EQ(first, second);
+    EXPECT_EQ(first.size(), 16U);
+}
+
+TEST_F(ProjectStoreTest, ListsProjectsInRootOrder) {
+    const fs::path zeta = workspace_.root / "zeta";
+    const fs::path alpha = workspace_.root / "alpha";
+    fs::create_directories(zeta);
+    fs::create_directories(alpha);
+    (void)resolve_project(zeta, "zeta");
+    (void)resolve_project(alpha, "alpha");
+    const std::vector<ProjectRecord> projects = list_projects();
+    ASSERT_EQ(projects.size(), 2U);
+    EXPECT_EQ(projects[0].root.filename(), "alpha");
+    EXPECT_EQ(projects[1].root.filename(), "zeta");
+}
+
+} // namespace

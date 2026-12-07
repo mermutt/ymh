@@ -1,0 +1,338 @@
+#include "ymh/session/project_store.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <random>
+#include <stdexcept>
+#include <system_error>
+
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <nlohmann/json.hpp>
+
+namespace ymh {
+namespace {
+
+using Json = nlohmann::json;
+
+constexpr std::string_view kProjectSchema  = "ymh.project/1";
+constexpr std::string_view kPointerSchema  = "ymh.project-pointer/1";
+constexpr std::string_view kProjectsDir    = "projects";
+constexpr std::string_view kSessionsDir    = "sessions";
+constexpr std::string_view kStoreLockName  = "store.lock";
+
+std::int64_t now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+void ensure_private_directory(const std::filesystem::path& directory) {
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
+    if (error) {
+        throw std::runtime_error("cannot create " + directory.string() + ": " +
+                                 error.message());
+    }
+    std::filesystem::permissions(directory, std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::replace, error);
+    if (error) {
+        throw std::runtime_error("cannot secure " + directory.string() + ": " +
+                                 error.message());
+    }
+}
+
+bool write_all(int fd, std::string_view body) {
+    std::size_t written = 0;
+    while (written < body.size()) {
+        const ssize_t count = ::write(fd, body.data() + written, body.size() - written);
+        if (count < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (count == 0) {
+            return false;
+        }
+        written += static_cast<std::size_t>(count);
+    }
+    return true;
+}
+
+void atomic_write(const std::filesystem::path& target, std::string_view body) {
+    ensure_private_directory(target.parent_path());
+    const std::filesystem::path temp =
+        target.string() + ".tmp." + std::to_string(::getpid());
+    const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        throw std::runtime_error("cannot write " + target.string() + ": " +
+                                 std::strerror(errno));
+    }
+    bool ok = write_all(fd, body);
+    if (ok && ::fsync(fd) != 0) {
+        ok = false;
+    }
+    if (::close(fd) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        (void)::unlink(temp.c_str());
+        throw std::runtime_error("cannot write " + target.string());
+    }
+    if (::rename(temp.c_str(), target.c_str()) != 0) {
+        (void)::unlink(temp.c_str());
+        throw std::runtime_error("cannot replace " + target.string() + ": " +
+                                 std::strerror(errno));
+    }
+}
+
+std::optional<Json> read_json(const std::filesystem::path& path) {
+    std::ifstream input{path, std::ios::binary};
+    if (!input) {
+        return std::nullopt;
+    }
+    try {
+        return Json::parse(input);
+    } catch (const Json::exception&) {
+        return std::nullopt;
+    }
+}
+
+std::filesystem::path canonical_existing(const std::filesystem::path& root) {
+    std::error_code error;
+    const std::filesystem::path canonical = std::filesystem::canonical(root, error);
+    if (error) {
+        throw std::runtime_error("project root is not accessible: " + root.string() +
+                                 ": " + error.message());
+    }
+    if (!std::filesystem::is_directory(canonical, error) || error) {
+        throw std::runtime_error("project root is not a directory: " + canonical.string());
+    }
+    return canonical;
+}
+
+std::filesystem::path home_root() {
+    const char* home = std::getenv("HOME");
+    if (home == nullptr || *home == '\0') {
+        throw std::runtime_error("HOME is not set; cannot locate the global ymh store");
+    }
+    std::error_code error;
+    const std::filesystem::path canonical = std::filesystem::weakly_canonical(home, error);
+    return error ? std::filesystem::path{home} : canonical;
+}
+
+void write_project_record(const ProjectRecord& project) {
+    const Json body{{"schema", std::string{kProjectSchema}},
+                    {"id", project.id.value},
+                    {"root", project.root.string()},
+                    {"title", project.title},
+                    {"created_at", project.createdAt},
+                    {"updated_at", project.updatedAt}};
+    atomic_write(project_metadata_path(project.id), body.dump(2) + "\n");
+}
+
+void write_pointer(const std::filesystem::path& root, const ProjectId& id) {
+    const Json body{{"schema", std::string{kPointerSchema}}, {"id", id.value}};
+    atomic_write(project_pointer_path(root), body.dump(2) + "\n");
+}
+
+std::optional<ProjectId> read_pointer(const std::filesystem::path& root) {
+    const std::optional<Json> document = read_json(project_pointer_path(root));
+    if (!document.has_value() || !document->is_object()) {
+        return std::nullopt;
+    }
+    if (document->value("schema", std::string{}) != kPointerSchema) {
+        return std::nullopt;
+    }
+    const std::string id = document->value("id", std::string{});
+    if (id.empty()) {
+        return std::nullopt;
+    }
+    return ProjectId{id};
+}
+
+std::string hex_u64(std::uint64_t value) {
+    constexpr char digits[] = "0123456789abcdef";
+    std::array<char, 16> out{};
+    for (int index = 15; index >= 0; --index) {
+        out[static_cast<std::size_t>(index)] = digits[value & 0xF];
+        value >>= 4;
+    }
+    return std::string{out.data(), out.size()};
+}
+
+} // namespace
+
+std::filesystem::path global_project_root() {
+    return home_root() / ".ymh";
+}
+
+std::filesystem::path projects_root() {
+    return global_project_root() / std::string{kProjectsDir};
+}
+
+std::filesystem::path project_dir(const ProjectId& id) {
+    return projects_root() / id.value;
+}
+
+std::filesystem::path project_metadata_path(const ProjectId& id) {
+    return project_dir(id) / "project.json";
+}
+
+std::filesystem::path project_sessions_root(const ProjectId& id) {
+    return project_dir(id) / std::string{kSessionsDir};
+}
+
+std::filesystem::path project_store_lock_path(const ProjectId& id) {
+    return project_dir(id) / std::string{kStoreLockName};
+}
+
+std::filesystem::path project_pointer_path(const std::filesystem::path& root) {
+    return root / ".ymh" / "project";
+}
+
+ProjectId make_project_id() {
+    std::array<unsigned char, 16> bytes{};
+    std::random_device            device;
+    for (auto& byte : bytes) {
+        byte = static_cast<unsigned char>(device() & 0xFF);
+    }
+    bytes[6] = static_cast<unsigned char>((bytes[6] & 0x0F) | 0x40);
+    bytes[8] = static_cast<unsigned char>((bytes[8] & 0x3F) | 0x80);
+    char text[37]{};
+    std::snprintf(text, sizeof(text),
+                  "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-"
+                  "%02x%02x%02x%02x%02x%02x",
+                  bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6],
+                  bytes[7], bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13],
+                  bytes[14], bytes[15]);
+    return ProjectId{std::string{text}};
+}
+
+std::string runtime_key_for_root(const std::filesystem::path& root) {
+    const std::string text = canonical_existing(root).generic_string();
+    std::uint64_t     hash = 1469598103934665603ULL;
+    for (const unsigned char byte : text) {
+        hash ^= byte;
+        hash *= 1099511628211ULL;
+    }
+    return hex_u64(hash);
+}
+
+std::optional<ProjectRecord> load_project(const ProjectId& id) {
+    if (id.value.empty()) {
+        return std::nullopt;
+    }
+    const std::optional<Json> document = read_json(project_metadata_path(id));
+    if (!document.has_value() || !document->is_object()) {
+        return std::nullopt;
+    }
+    if (document->value("schema", std::string{}) != kProjectSchema) {
+        return std::nullopt;
+    }
+    if (document->value("id", std::string{}) != id.value) {
+        return std::nullopt;
+    }
+    const std::string root = document->value("root", std::string{});
+    if (root.empty()) {
+        return std::nullopt;
+    }
+    ProjectRecord project;
+    project.id        = id;
+    project.root      = root;
+    project.title     = document->value("title", std::string{});
+    project.createdAt = document->value("created_at", std::int64_t{0});
+    project.updatedAt = document->value("updated_at", std::int64_t{0});
+    return project;
+}
+
+std::optional<ProjectRecord> find_project_by_root(const std::filesystem::path& root) {
+    const std::filesystem::path canonical = canonical_existing(root);
+    for (const ProjectRecord& project : list_projects()) {
+        std::error_code error;
+        const std::filesystem::path candidate =
+            std::filesystem::weakly_canonical(project.root, error);
+        if (!error && candidate == canonical) {
+            return project;
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<ProjectRecord> list_projects() {
+    std::vector<ProjectRecord> projects;
+    std::error_code            error;
+    const std::filesystem::directory_iterator end;
+    for (std::filesystem::directory_iterator iterator{projects_root(), error};
+         !error && iterator != end; iterator.increment(error)) {
+        if (!iterator->is_directory(error) || error) {
+            error.clear();
+            continue;
+        }
+        const std::string id = iterator->path().filename().string();
+        const std::optional<ProjectRecord> project = load_project(ProjectId{id});
+        if (project.has_value()) {
+            projects.push_back(*project);
+        }
+    }
+    std::sort(projects.begin(), projects.end(),
+              [](const ProjectRecord& left, const ProjectRecord& right) {
+                  return left.root < right.root;
+              });
+    return projects;
+}
+
+ProjectRecord resolve_project(const std::filesystem::path& root, std::string_view title) {
+    const std::filesystem::path canonical = canonical_existing(root);
+    const std::filesystem::path home      = home_root();
+    if (canonical == home) {
+        throw std::runtime_error("$HOME cannot be a project root");
+    }
+    const std::filesystem::path global_root = global_project_root();
+    const std::string           global_text = global_root.generic_string();
+    const std::string           root_text   = canonical.generic_string();
+    if (root_text == global_text ||
+        (root_text.size() > global_text.size() &&
+         root_text.compare(0, global_text.size(), global_text) == 0 &&
+         root_text[global_text.size()] == '/')) {
+        throw std::runtime_error("the global ymh store cannot be a project root");
+    }
+
+    std::optional<ProjectRecord> project;
+    if (const std::optional<ProjectId> pointer = read_pointer(canonical);
+        pointer.has_value()) {
+        project = load_project(*pointer);
+        if (project.has_value() && project->root != canonical) {
+            project->root      = canonical;
+            project->updatedAt = now_ms();
+            write_project_record(*project);
+        }
+    }
+    if (!project.has_value()) {
+        project = find_project_by_root(canonical);
+    }
+
+    if (!project.has_value()) {
+        ProjectRecord created;
+        created.id        = make_project_id();
+        created.root      = canonical;
+        created.title     = title.empty() ? canonical.filename().string() : std::string{title};
+        created.createdAt = now_ms();
+        created.updatedAt = created.createdAt;
+        ensure_private_directory(project_dir(created.id));
+        write_project_record(created);
+        project = std::move(created);
+    }
+
+    write_pointer(canonical, project->id);
+    return *project;
+}
+
+} // namespace ymh
