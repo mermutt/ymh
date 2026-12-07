@@ -94,6 +94,9 @@ std::optional<std::filesystem::path> relative_to_any_root(
 
 bool path_is_protected_in_roots(const std::vector<std::filesystem::path>& roots,
                                 const std::filesystem::path&              candidate) {
+    if (path_is_global_state(candidate)) {
+        return true;
+    }
     for (const std::filesystem::path& root : roots) {
         if (path_is_under_root(root, candidate) && path_is_protected(root, candidate)) {
             return true;
@@ -145,6 +148,10 @@ std::expected<std::filesystem::path, std::string> validate_workspace_root(
     }
     if (is_under_temp(canonical)) {
         return std::unexpected("refusing to allow a directory inside /tmp: " +
+                               canonical.string());
+    }
+    if (path_is_global_state(canonical)) {
+        return std::unexpected("refusing to allow the global ymh store: " +
                                canonical.string());
     }
     if (canonical == primary_canonical) {

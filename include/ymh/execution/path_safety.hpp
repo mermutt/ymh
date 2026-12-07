@@ -28,6 +28,11 @@ namespace ymh {
     const std::filesystem::path& canonical_root,
     const std::filesystem::path& candidate);
 
+// User-global ymh state (`~/.ymh`). It is outside every project root, so the
+// root-relative protection above cannot see it; tools and shell must treat it
+// as protected explicitly (session history, project metadata, user skills).
+[[nodiscard]] bool path_is_global_state(const std::filesystem::path& candidate);
+
 // 113-D2 extended to the file tools: a concrete file below a `.git` directory
 // that is routine read-only metadata (HEAD-like files, refs/**, logs/**,
 // rebase-merge/**, rebase-apply/**, sequencer/**, info/**, packed-refs, index,

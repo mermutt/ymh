@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -121,6 +122,22 @@ bool path_is_protected(const std::filesystem::path& canonical_root,
         first = false;
     }
     return false;
+}
+
+bool path_is_global_state(const std::filesystem::path& candidate) {
+    const char* home = std::getenv("HOME");
+    if (home == nullptr || *home == '\0' || !candidate.is_absolute()) {
+        return false;
+    }
+    const std::filesystem::path global =
+        (std::filesystem::path{home} / ".ymh").lexically_normal();
+    const std::filesystem::path target = candidate.lexically_normal();
+    if (target == global) {
+        return true;
+    }
+    const std::filesystem::path relative = target.lexically_relative(global);
+    return !relative.empty() && !relative.is_absolute() &&
+           *relative.begin() != "..";
 }
 
 bool path_is_readable_git_metadata(const std::filesystem::path& canonical_root,

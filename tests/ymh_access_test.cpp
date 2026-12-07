@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -68,6 +69,28 @@ TEST(YmhMetadataAccess, RootMetadataStaysProtected) {
     EXPECT_EQ(policy.evaluate(
                   path_request(workspace.root, "read_file", workspace.root / ".git" / "config")),
               PolicyVerdict::Deny);
+}
+
+TEST(YmhMetadataAccess, GlobalYmhStoreIsProtectedOutsideTheProject) {
+    TempWorkspace workspace;
+    const std::filesystem::path home = workspace.root / "home";
+    std::filesystem::create_directories(home / ".ymh" / "projects" / "p1" / "sessions");
+    const char* previous = std::getenv("HOME");
+    const std::string previous_home = previous == nullptr ? std::string{} : previous;
+    ::setenv("HOME", home.c_str(), 1);
+
+    const auto global = home / ".ymh" / "projects" / "p1" / "sessions" / "s1" / "events.jsonl";
+    const RulePermissionPolicy policy(permissive());
+    EXPECT_EQ(policy.evaluate(path_request(workspace.root, "read_file", global)),
+              PolicyVerdict::Deny);
+    EXPECT_EQ(policy.evaluate(path_request(workspace.root, "write_file", global)),
+              PolicyVerdict::Deny);
+
+    if (previous_home.empty()) {
+        ::unsetenv("HOME");
+    } else {
+        ::setenv("HOME", previous_home.c_str(), 1);
+    }
 }
 
 TEST(YmhMetadataAccess, NestedYmhIsOrdinaryContentButGitStaysProtected) {
