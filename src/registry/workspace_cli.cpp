@@ -58,8 +58,9 @@ int workspace_list(std::ostream& out, std::ostream& err) {
             // the sidecar-flock truth beside them: `running` (claim + held
             // lock), `stale` (claim, lock free) or `stopped` (no claim).
             const HostLiveness liveness = registry->probeLiveness(record.id);
-            if (liveness == HostLiveness::Absent) {
-                // `daemon list` is the live-process view, not the registry.
+            if (liveness != HostLiveness::Live) {
+                // `daemon list` is the ps-like live-process view, not the
+                // registry/stale-claim inventory.
                 continue;
             }
             const WorkspaceLockProbe lock =
