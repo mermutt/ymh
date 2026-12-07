@@ -344,14 +344,20 @@ bool migrate_legacy_project_store(const ProjectRecord& project) {
         std::filesystem::is_directory(legacy_dir, error) && !error;
     const bool has_legacy_db =
         std::filesystem::is_regular_file(legacy_db, error) && !error;
-    if (!has_legacy_dir && !has_legacy_db) {
+    const auto has_legacy_tree = [&](std::string_view name) {
+        std::error_code tree_error;
+        return std::filesystem::is_directory(project.root / ".ymh" / std::string{name},
+                                             tree_error) &&
+               !tree_error;
+    };
+    if (!has_legacy_dir && !has_legacy_db && !has_legacy_tree("checkpoints") &&
+        !has_legacy_tree("transcripts")) {
         return true;
     }
 
     const std::filesystem::path global_sessions = project_sessions_root(project.id);
-    if (std::filesystem::is_directory(global_sessions, error) && !error) {
-        return true;
-    }
+    const bool                  has_global_sessions =
+        std::filesystem::is_directory(global_sessions, error) && !error;
 
     const int lock_fd =
         ::open((project.root / ".ymh" / "sessions.lock").c_str(),
@@ -367,7 +373,7 @@ bool migrate_legacy_project_store(const ProjectRecord& project) {
     bool ok = true;
     try {
         ensure_private_directory(project_dir(project.id));
-        if (has_legacy_dir) {
+        if (has_legacy_dir && !has_global_sessions) {
             const std::filesystem::path staging =
                 project_dir(project.id) / ("sessions.migrating." + std::to_string(::getpid()));
             std::filesystem::remove_all(staging, error);
