@@ -90,9 +90,8 @@ int workspace_list(std::ostream& out, std::ostream& err) {
             } else if (liveness == HostLiveness::Stale) {
                 state = "stale";
             }
-            out << record.id.value << '\t' << record.canonicalPath.string() << '\t'
-                << record.displayTitle << '\t' << session_count(record, *registry)
-                << "\tstate=" << state;
+            out << record.canonicalPath.string() << '\t' << record.displayTitle << '\t'
+                << session_count(record, *registry) << "\tstate=" << state;
             if (record.host.has_value()) {
                 out << "\thost=" << record.host->pid;
             }
