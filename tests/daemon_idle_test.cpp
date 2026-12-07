@@ -103,10 +103,12 @@ TEST(DaemonIdle, NoSupervisorCpuStaysLow) {
     ymh_test::TempWorkspace scratch;
     const fs::path          state_dir = scratch.root / "state";
     const fs::path          config_dir = scratch.root / "xdg";
+    const fs::path          home_dir = scratch.root / "home";
     const fs::path          config = scratch.root / "config.jsonc";
     const fs::path          script = scratch.root / "script.json";
     fs::create_directories(state_dir);
     fs::create_directories(config_dir);
+    fs::create_directories(home_dir);
     {
         std::ofstream out{script};
         out << R"([{"text":"ok","finish":"stop"}])";
@@ -130,6 +132,7 @@ TEST(DaemonIdle, NoSupervisorCpuStaysLow) {
     ChildProcess child;
     child.pid = ::fork();
     if (child.pid == 0) {
+        ::setenv("HOME", home_dir.c_str(), 1);
         ::setenv("XDG_STATE_HOME", state_dir.c_str(), 1);
         ::setenv("XDG_CONFIG_HOME", config_dir.c_str(), 1);
         ::setenv("YMH_FAKE_LLM_SCRIPT", script.c_str(), 1);
