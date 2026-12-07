@@ -76,6 +76,9 @@ int run_doctor(const DoctorOptions& options, std::ostream& out, std::ostream& er
         rows.push_back(std::move(*resolution.resolved));
     } else {
         rows = registry->listWorkspaces();
+        std::erase_if(rows, [&](const WorkspaceRecord& record) {
+            return registry->probeLiveness(record.id) == HostLiveness::Absent;
+        });
     }
 
     const ProcessTable          table = readProcessTableChecked();

@@ -470,10 +470,10 @@ void render_doctor_human(const DoctorReport& report, std::ostream& out) {
         }
     }
     if (report.workspaces.empty()) {
-        out << "doctor: 0 workspaces\n";
+        out << "doctor: 0 daemons\n";
         return;
     }
-    out << "doctor: " << report.workspaces.size() << " workspaces, " << report.high << " high, "
+    out << "doctor: " << report.workspaces.size() << " daemons, " << report.high << " high, "
         << report.medium << " medium, " << report.low << " low\n";
 }
 
