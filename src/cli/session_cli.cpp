@@ -19,6 +19,7 @@
 #include "ymh/cli/wiring.hpp"
 #include "ymh/core/event_bus.hpp"
 #include "ymh/registry/registry.hpp"
+#include "ymh/session/project_store.hpp"
 #include "ymh/session/session.hpp"
 #include "ymh/session/session_manager.hpp"
 #include "ymh/session/session_persistence.hpp"
@@ -50,11 +51,27 @@ std::string_view kind_name(SessionKind kind) {
     return "unknown";
 }
 
+std::optional<ProjectRecord> project_for(const std::filesystem::path& workspace) {
+    try {
+        return find_project_by_root(workspace);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
 std::filesystem::path database_path(const std::filesystem::path& workspace) {
+    if (const std::optional<ProjectRecord> project = project_for(workspace);
+        project.has_value()) {
+        return project_dir(project->id) / "sessions.db";
+    }
     return workspace / ".ymh" / "sessions.db";
 }
 
 std::filesystem::path store_dir(const std::filesystem::path& workspace) {
+    if (const std::optional<ProjectRecord> project = project_for(workspace);
+        project.has_value()) {
+        return project_sessions_root(project->id);
+    }
     return workspace / ".ymh" / "sessions";
 }
 
@@ -70,9 +87,10 @@ std::filesystem::path lock_path(const std::filesystem::path& workspace) {
 
 PersistenceConfig persistence_config(const std::filesystem::path& workspace) {
     PersistenceConfig config;
-    config.db_path   = database_path(workspace);
-    config.lock_path = lock_path(workspace);
-    config.boot_id   = mint_boot_id();
+    config.workspace_root = workspace;
+    config.db_path        = database_path(workspace);
+    config.lock_path      = lock_path(workspace);
+    config.boot_id        = mint_boot_id();
     return config;
 }
 
