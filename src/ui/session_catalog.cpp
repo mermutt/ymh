@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "ymh/session/errors.hpp"
+#include "ymh/session/project_store.hpp"
 #include "ymh/session/session_persistence.hpp"
 
 namespace ymh::ui {
@@ -90,21 +91,34 @@ WorkspaceHistory read_workspace_history(const WorkspaceRecord& record, bool live
     }
     const std::filesystem::path ymh_dir = ymh_dir_of(record.canonicalPath);
     const std::filesystem::path db_path = db_path_of(record.canonicalPath);
-    if (!has_file_store(record.canonicalPath) && !has_legacy_store(record.canonicalPath)) {
+    const std::optional<ProjectRecord> project = find_project_by_root(record.canonicalPath);
+    const bool global_store =
+        project.has_value() &&
+        std::filesystem::is_directory(project_sessions_root(project->id), error) && !error;
+    const std::filesystem::path global_db =
+        project.has_value() ? project_dir(project->id) / "sessions.db"
+                            : std::filesystem::path{};
+    const std::filesystem::path global_sessions =
+        project.has_value() ? project_sessions_root(project->id) : std::filesystem::path{};
+    if (!global_store && !has_file_store(record.canonicalPath) &&
+        !has_legacy_store(record.canonicalPath)) {
         return note_history(record, live, "no sessions");
     }
-    if (has_file_store(record.canonicalPath) &&
+    if (!global_store && has_file_store(record.canonicalPath) &&
         !std::filesystem::is_directory(store_dir_of(record.canonicalPath), error)) {
         return note_history(record, live, "not a directory");
     }
-    if (!has_file_store(record.canonicalPath) &&
+    if (!global_store && !has_file_store(record.canonicalPath) &&
         !std::filesystem::is_regular_file(db_path, error)) {
         return note_history(record, live, "not a file");
     }
     // Permission-dependent (LOW-5): `access` is bypassed by root, so this and
     // the "read-only location" arm are pinned under the non-root assumption.
     const std::filesystem::path readable =
-        has_file_store(record.canonicalPath) ? store_dir_of(record.canonicalPath) : db_path;
+        global_store ? global_sessions
+                     : (has_file_store(record.canonicalPath)
+                            ? store_dir_of(record.canonicalPath)
+                            : db_path);
     if (::access(readable.c_str(), R_OK) != 0) {
         return note_history(record, live, "unreadable");
     }
@@ -114,13 +128,18 @@ WorkspaceHistory read_workspace_history(const WorkspaceRecord& record, bool live
     history.title         = record.displayTitle;
     history.canonicalPath = record.canonicalPath.string();
     history.live          = live;
+    const std::filesystem::path store_location =
+        global_store && project.has_value() ? project_dir(project->id) : ymh_dir;
 
     // §4.4 catch order (pinned): specific `StoreError` subclasses first.
     try {
         PersistenceConfig config;
-        config.db_path   = db_path;
-        config.lock_path = ymh_dir / "sessions.lock";
-        config.boot_id   = BootId{"catalog-read"};
+        config.workspace_root = record.canonicalPath;
+        config.db_path        = global_store ? global_db : db_path;
+        config.lock_path      = global_store && project.has_value()
+                                    ? project_store_lock_path(project->id)
+                                    : ymh_dir / "sessions.lock";
+        config.boot_id        = BootId{"catalog-read"};
         const std::unique_ptr<SessionPersistence> store = SessionPersistence::openReadOnly(config);
         for (const SessionHeader& header : store->list()) {
             // 23 §6.1/§6.2: the filter is applied here only when the caller (the
@@ -140,8 +159,9 @@ WorkspaceHistory read_workspace_history(const WorkspaceRecord& record, bool live
     } catch (const StoreOpenError& error) {
         history.note = "unavailable: " + std::string{error.what()};
     } catch (const StoreError& error) {
-        history.note = is_read_only_location(ymh_dir) ? "read-only location"
-                                                      : "unavailable: " + std::string{error.what()};
+        history.note = is_read_only_location(store_location)
+                           ? "read-only location"
+                           : "unavailable: " + std::string{error.what()};
     } catch (const std::exception& error) {
         history.note = "unavailable: " + std::string{error.what()};
     }

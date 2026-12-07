@@ -12,6 +12,7 @@
 #include <system_error>
 
 #include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 #include <nlohmann/json.hpp>
@@ -333,6 +334,77 @@ ProjectRecord resolve_project(const std::filesystem::path& root, std::string_vie
 
     write_pointer(canonical, project->id);
     return *project;
+}
+
+bool migrate_legacy_project_store(const ProjectRecord& project) {
+    const std::filesystem::path legacy_dir = project.root / ".ymh" / "sessions";
+    const std::filesystem::path legacy_db  = project.root / ".ymh" / "sessions.db";
+    std::error_code             error;
+    const bool                  has_legacy_dir =
+        std::filesystem::is_directory(legacy_dir, error) && !error;
+    const bool has_legacy_db =
+        std::filesystem::is_regular_file(legacy_db, error) && !error;
+    if (!has_legacy_dir && !has_legacy_db) {
+        return true;
+    }
+
+    const std::filesystem::path global_sessions = project_sessions_root(project.id);
+    if (std::filesystem::is_directory(global_sessions, error) && !error) {
+        return true;
+    }
+
+    const int lock_fd =
+        ::open((project.root / ".ymh" / "sessions.lock").c_str(),
+               O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (lock_fd < 0) {
+        return false;
+    }
+    if (::flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+        ::close(lock_fd);
+        return false;
+    }
+
+    bool ok = true;
+    try {
+        ensure_private_directory(project_dir(project.id));
+        if (has_legacy_dir) {
+            const std::filesystem::path staging =
+                project_dir(project.id) / ("sessions.migrating." + std::to_string(::getpid()));
+            std::filesystem::remove_all(staging, error);
+            error.clear();
+            std::filesystem::copy(legacy_dir, staging,
+                                  std::filesystem::copy_options::recursive |
+                                      std::filesystem::copy_options::copy_symlinks,
+                                  error);
+            if (error) {
+                ok = false;
+            } else {
+                std::filesystem::rename(staging, global_sessions, error);
+                if (error) {
+                    ok = false;
+                } else {
+                    std::filesystem::remove_all(legacy_dir, error);
+                }
+            }
+            if (!ok) {
+                std::filesystem::remove_all(staging, error);
+            }
+        }
+        const std::filesystem::path global_db = project_dir(project.id) / "sessions.db";
+        if (ok && has_legacy_db && !std::filesystem::exists(global_db, error)) {
+            std::filesystem::copy_file(legacy_db, global_db,
+                                       std::filesystem::copy_options::none, error);
+            if (error) {
+                ok = false;
+            }
+        }
+    } catch (...) {
+        ok = false;
+    }
+
+    (void)::flock(lock_fd, LOCK_UN);
+    ::close(lock_fd);
+    return ok;
 }
 
 } // namespace ymh

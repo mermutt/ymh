@@ -749,6 +749,9 @@ std::filesystem::path store_dir_of(const PersistenceConfig& config) {
 }
 
 std::filesystem::path workspace_of(const PersistenceConfig& config) {
+    if (!config.workspace_root.empty()) {
+        return config.workspace_root;
+    }
     return config.db_path.parent_path().parent_path();
 }
 
@@ -1259,6 +1262,13 @@ std::unique_ptr<SessionPersistence::Impl> SessionPersistence::Impl::create(
         std::filesystem::permissions(config.db_path.parent_path(),
                                      std::filesystem::perms::owner_all,
                                      std::filesystem::perm_options::replace, error);
+        if (!config.lock_path.parent_path().empty()) {
+            std::filesystem::create_directories(config.lock_path.parent_path(), error);
+            if (error) {
+                throw StoreOpenError("cannot create lock directory: " +
+                                     config.lock_path.parent_path().string());
+            }
+        }
         impl.lock_fd =
             ::open(config.lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
         if (impl.lock_fd < 0) {

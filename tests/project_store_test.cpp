@@ -97,6 +97,21 @@ TEST_F(ProjectStoreTest, RefusesHomeAndTheGlobalStore) {
                  std::runtime_error);
 }
 
+TEST_F(ProjectStoreTest, MigratesLegacySessionsIntoTheGlobalStore) {
+    const fs::path root = workspace_.root / "project";
+    fs::create_directories(root / ".ymh" / "sessions" / "legacy-session");
+    {
+        std::ofstream events{root / ".ymh" / "sessions" / "legacy-session" / "events.jsonl"};
+        events << "{\"legacy\":true}\n";
+    }
+    const ProjectRecord project = resolve_project(root, "legacy");
+    ASSERT_TRUE(migrate_legacy_project_store(project));
+    EXPECT_TRUE(fs::is_regular_file(project_sessions_root(project.id) / "legacy-session" /
+                                    "events.jsonl"));
+    EXPECT_FALSE(fs::exists(root / ".ymh" / "sessions"));
+    EXPECT_TRUE(migrate_legacy_project_store(project));
+}
+
 TEST_F(ProjectStoreTest, RuntimeKeyIsStableAndPathIndependent) {
     const fs::path root = workspace_.root / "project";
     fs::create_directories(root);

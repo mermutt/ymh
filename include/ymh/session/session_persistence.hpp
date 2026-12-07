@@ -52,6 +52,11 @@ struct PersistenceConfig {
     // this path is used only to discover and migrate an existing sessions.db.
     std::filesystem::path db_path;
     std::filesystem::path lock_path;
+    // Explicit project-root override. The file store may live outside the
+    // project (global `~/.ymh/projects/<id>/sessions`); this keeps the
+    // "root exists" guard and the workspace-relative checkpoint/transcript
+    // paths anchored at the project directory.
+    std::filesystem::path workspace_root;
     BootId                boot_id;
 
     // Additive daemon identity written into the sidecar-lock diagnostic. Empty

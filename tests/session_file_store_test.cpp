@@ -80,6 +80,23 @@ TEST(SessionFileStore, CreateAppendLoadListAndRead) {
     EXPECT_EQ(read_only->leaseState(sid(id)), ymh::LeaseState::Absent);
 }
 
+TEST(SessionFileStore, ExplicitWorkspaceRootCanHostTheStoreElsewhere) {
+    TempWorkspace workspace;
+    auto          config = workspace.persistence();
+    config.workspace_root = workspace.root;
+    config.db_path        = workspace.root / "global-project" / "sessions.db";
+    config.lock_path      = workspace.root / ".ymh" / "sessions.lock";
+    const std::string id  = fresh_uuid();
+    {
+        auto store = SessionPersistence::open(config);
+        store->create(root_header(workspace.root, id));
+        store->append(sid(id), event_for(id, EventType::UserMessage, user_payload("hi")));
+    }
+    EXPECT_TRUE(std::filesystem::is_regular_file(workspace.root / "global-project" /
+                                                 "sessions" / id / "events.jsonl"));
+    EXPECT_FALSE(std::filesystem::exists(workspace.root / ".ymh" / "sessions" / id));
+}
+
 TEST(SessionFileStore, BatchedReadAfterUsesASequentialCursor) {
     TempWorkspace workspace;
     const auto    config = workspace.persistence();

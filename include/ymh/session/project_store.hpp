@@ -62,4 +62,10 @@ struct ProjectRecord {
 [[nodiscard]] ProjectRecord resolve_project(const std::filesystem::path& root,
                                             std::string_view               title);
 
+// One-time move of `<root>/.ymh/sessions/` (and a legacy `sessions.db`) into
+// the global project store. Requires the project daemon lock; returns false
+// when another process holds it. Idempotent: a present global `sessions/`
+// wins. Daemon startup calls this before opening the store.
+bool migrate_legacy_project_store(const ProjectRecord& project);
+
 } // namespace ymh

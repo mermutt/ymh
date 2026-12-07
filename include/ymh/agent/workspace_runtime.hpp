@@ -96,6 +96,12 @@ struct WorkspaceRuntimeOptions {
     // refresh (headless/tests).
     std::filesystem::path config_path;
 
+    // Claude-Code-style global session store: resolve the project UUID for
+    // `root` and open `~/.ymh/projects/<id>/sessions`. The project lock stays
+    // `<root>/.ymh/sessions.lock`, so one daemon still owns the directory.
+    // Tests with `store_factory` and legacy callers leave this false.
+    bool use_global_session_store = false;
+
     // When true, the owned `PermissionGate` is attached to `AgentServices`
     // (the interactive TUI path). When false, the loop consults the policy
     // verdict directly and an `Ask` fails closed (the headless path).

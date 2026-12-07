@@ -901,6 +901,7 @@ HostExitCode WorkspaceHost::Impl::startup() {
     runtime_options.attach_permission_gate = false;
     runtime_options.attach_permission_resolver = true;
     runtime_options.store_factory         = config_.store_factory;
+    runtime_options.use_global_session_store = config_.store_factory == nullptr;
     runtime_options.provider_factory      = config_.provider_factory;
     runtime_options.executor              = executor_.get();
     runtime_options.grant_store           = grant_store_.get();

@@ -52,6 +52,7 @@
 #include "ymh/prompt/persona.hpp"
 #include "ymh/prompt/runtime_context.hpp"
 #include "ymh/prompt/system_prompt.hpp"
+#include "ymh/session/project_store.hpp"
 #include "ymh/session/session_manager.hpp"
 #include "ymh/skills/skill_catalog.hpp"
 #include "ymh/skills/skill_tool.hpp"
@@ -843,11 +844,32 @@ WorkspaceRuntime::create(WorkspaceRuntimeOptions options) {
         }
     } else {
         PersistenceConfig persistence_config;
-        persistence_config.db_path   = options.root / ".ymh" / "sessions.db";
-        persistence_config.lock_path     = options.root / ".ymh" / "sessions.lock";
-        persistence_config.boot_id       = options.boot_id;
-        persistence_config.build         = options.build;
-        persistence_config.config_digest = options.config_digest;
+        persistence_config.workspace_root = options.root;
+        persistence_config.boot_id        = options.boot_id;
+        persistence_config.build          = options.build;
+        persistence_config.config_digest  = options.config_digest;
+        if (options.use_global_session_store) {
+            try {
+                const ProjectRecord project = resolve_project(
+                    options.root, options.root.filename().empty()
+                                      ? std::string{}
+                                      : options.root.filename().string());
+                if (!migrate_legacy_project_store(project)) {
+                    return std::unexpected(WorkspaceRuntimeError{
+                        WorkspaceRuntimeErrorCode::WorkspaceBusy,
+                        "legacy session store is owned by another process"});
+                }
+                persistence_config.db_path = project_dir(project.id) / "sessions.db";
+            } catch (const std::exception& project_error) {
+                return std::unexpected(WorkspaceRuntimeError{
+                    WorkspaceRuntimeErrorCode::StoreUnavailable, project_error.what()});
+            }
+        } else {
+            persistence_config.db_path = options.root / ".ymh" / "sessions.db";
+        }
+        // The project lock remains the daemon liveness lock and the
+        // one-daemon-per-directory authority.
+        persistence_config.lock_path = options.root / ".ymh" / "sessions.lock";
         try {
             std::unique_ptr<SessionPersistence> opened =
                 SessionPersistence::open(persistence_config);
