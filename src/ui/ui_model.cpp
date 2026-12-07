@@ -33,7 +33,7 @@ std::string display_model(const ymh::Config& config, const std::string& model_id
 constexpr SwitcherSourcePolicy kSwitcherPolicy[3] = {
     {.window_title = "workspaces",
      .heading = "Sessions",
-     .footer = "type to search | Up/Down move | Enter attach | Ctrl+D delete | Esc clear/close | Ctrl+C twice quit",
+     .footer = "type to search | Up/Down move | Enter attach | Ctrl+D stop daemon | Esc clear/close | Ctrl+C twice quit",
      .empty_state = "No live sessions.",
      .enter = SwitcherEnter::Focus,
      .ctrl_d_enabled = true,
@@ -1004,7 +1004,7 @@ void DashboardModel::begin_snapshot(const UiModel& model) {
     open = true;
     exit_arm = EscArm::Disarmed;
     exit_armed_at.reset();
-    disarm_delete();
+    disarm_stop();
     project(model);
     cursor = 0;
     SessionId focused;
@@ -1025,13 +1025,13 @@ void DashboardModel::rebuild(const UiModel& model) {
     const WorkspaceId previous_workspace = had ? rows[cursor].workspace : WorkspaceId{};
     const SessionId previous_session = had ? rows[cursor].session : SessionId{};
     project(model);
-    if (delete_target.has_value()) {
+    if (stop_target.has_value()) {
         const bool present = std::any_of(rows.begin(), rows.end(), [this](const DashboardRow& row) {
-            return row.workspace == delete_target->workspace &&
-                   delete_target->session.has_value() && row.session == *delete_target->session;
+            return row.workspace == stop_target->workspace &&
+                   stop_target->session.has_value() && row.session == *stop_target->session;
         });
         if (!present) {
-            disarm_delete();
+            disarm_stop();
         }
     }
     if (!had) {
@@ -1054,26 +1054,26 @@ void DashboardModel::close() {
     collapsed.clear();
     exit_arm = EscArm::Disarmed;
     exit_armed_at.reset();
-    disarm_delete();
+    disarm_stop();
     open = false;
 }
 
 void DashboardModel::moveDown() {
-    disarm_delete();
+    disarm_stop();
     if (cursor + 1 < rows.size()) {
         ++cursor;
     }
 }
 
 void DashboardModel::moveUp() {
-    disarm_delete();
+    disarm_stop();
     if (cursor > 0) {
         --cursor;
     }
 }
 
 void DashboardModel::pageDown() {
-    disarm_delete();
+    disarm_stop();
     if (rows.empty()) {
         return;
     }
@@ -1082,7 +1082,7 @@ void DashboardModel::pageDown() {
 }
 
 void DashboardModel::pageUp() {
-    disarm_delete();
+    disarm_stop();
     if (rows.empty()) {
         return;
     }
@@ -1091,19 +1091,19 @@ void DashboardModel::pageUp() {
 }
 
 void DashboardModel::moveHome() {
-    disarm_delete();
+    disarm_stop();
     cursor = 0;
 }
 
 void DashboardModel::moveEnd() {
-    disarm_delete();
+    disarm_stop();
     if (!rows.empty()) {
         cursor = rows.size() - 1;
     }
 }
 
 void DashboardModel::toggle_collapse() {
-    disarm_delete();
+    disarm_stop();
     if (cursor >= rows.size()) {
         return;
     }
@@ -1115,10 +1115,10 @@ void DashboardModel::toggle_collapse() {
     }
 }
 
-void DashboardModel::disarm_delete() {
-    delete_arm = EscArm::Disarmed;
-    delete_armed_at.reset();
-    delete_target.reset();
+void DashboardModel::disarm_stop() {
+    stop_arm = EscArm::Disarmed;
+    stop_armed_at.reset();
+    stop_target.reset();
 }
 
 DashboardCounts DashboardModel::counts() const {

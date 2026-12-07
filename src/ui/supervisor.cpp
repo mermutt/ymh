@@ -1601,22 +1601,22 @@ private:
             now - *dashboard.exit_armed_at >= kEscArmTimeout) {
             disarm_dashboard_exit();
         }
-        if (dashboard.delete_arm == EscArm::Armed && dashboard.delete_armed_at.has_value() &&
-            now - *dashboard.delete_armed_at >= kEscArmTimeout) {
-            dashboard.disarm_delete();
+        if (dashboard.stop_arm == EscArm::Armed && dashboard.stop_armed_at.has_value() &&
+            now - *dashboard.stop_armed_at >= kEscArmTimeout) {
+            dashboard.disarm_stop();
         }
         if (event != ftxui::Event::CtrlC && dashboard.exit_arm == EscArm::Armed) {
             disarm_dashboard_exit();
             model_.dirty.markAggregate();
         }
         if (event == ftxui::Event::CtrlD) {
-            // 51-D4.2 parity: Ctrl+D deletes the highlighted live session with
-            // the same two-press arm as the /resume History popup.
-            return handle_dashboard_delete();
+            // Claude Code-style agent view: Ctrl+D stops the selected row's
+            // workspace daemon. Stored sessions stay on disk for /resume.
+            return handle_dashboard_stop();
         }
         // Any other key disarms a pending delete, exactly like the popup.
-        if (dashboard.delete_arm == EscArm::Armed) {
-            dashboard.disarm_delete();
+        if (dashboard.stop_arm == EscArm::Armed) {
+            dashboard.disarm_stop();
         }
         if (event == ftxui::Event::Escape) {
             if (clear_filter_or_false()) {
@@ -1680,11 +1680,11 @@ private:
         return true;
     }
 
-    // 51-D4.2 parity for the dashboard: the first Ctrl+D arms the highlighted
-    // live session, a second press within `kEscArmTimeout` and with the cursor
-    // still on the same row deletes it through its daemon. The delete itself
-    // reuses the History path, so the RPC, refusal text, and repair are shared.
-    bool handle_dashboard_delete() {
+    // The dashboard's Ctrl+D stops a daemon, not a session: the first press
+    // arms the highlighted row's workspace, and a second press on the same row
+    // within `kEscArmTimeout` sends an owner-bypassing `host.shutdown` with
+    // `workspace_stop`. Sessions remain in the store and therefore in /resume.
+    bool handle_dashboard_stop() {
         DashboardModel& dashboard = model_.dashboard;
         if (dashboard.cursor >= dashboard.rows.size()) {
             return true;
@@ -1693,20 +1693,44 @@ private:
         const SwitcherCursor target{row.workspace, row.session};
         const auto           now = std::chrono::steady_clock::now();
         const bool           expired =
-            dashboard.delete_armed_at.has_value() &&
-            now - *dashboard.delete_armed_at >= kEscArmTimeout;
-        if (dashboard.delete_arm == EscArm::Armed && !expired &&
-            dashboard.delete_target.has_value() && *dashboard.delete_target == target) {
-            dashboard.disarm_delete();
-            delete_highlighted_session(target);
+            dashboard.stop_armed_at.has_value() &&
+            now - *dashboard.stop_armed_at >= kEscArmTimeout;
+        if (dashboard.stop_arm == EscArm::Armed && !expired &&
+            dashboard.stop_target.has_value() && *dashboard.stop_target == target) {
+            dashboard.disarm_stop();
+            stop_workspace_daemon(target.workspace);
             model_.dirty.markAggregate();
             return true;
         }
-        dashboard.delete_arm      = EscArm::Armed;
-        dashboard.delete_armed_at = now;
-        dashboard.delete_target   = target;
+        dashboard.stop_arm      = EscArm::Armed;
+        dashboard.stop_armed_at = now;
+        dashboard.stop_target   = target;
         model_.dirty.markAggregate();
         return true;
+    }
+
+    void stop_workspace_daemon(const WorkspaceId& workspace) {
+        if (!workspace_has_live_daemon(workspace)) {
+            push_notice("workspace not running: " + workspace_label(workspace));
+            return;
+        }
+        push_notice("stopping " + workspace_label(workspace));
+        model_.dirty.markAggregate();
+        submit_to(workspace, std::string(protocol::method::kHostShutdown),
+                  nlohmann::json{{"reason", "workspace_stop"}},
+                  [this, workspace](SupervisorReply reply) {
+                      enqueue([this, workspace, reply = std::move(reply)]() {
+                          if (!reply.ok) {
+                              push_notice("stop failed: " +
+                                          (reply.error.empty() ? std::string{"request failed"}
+                                                               : reply.error));
+                              model_.dirty.markAggregate();
+                              return;
+                          }
+                          push_notice("stopped " + workspace_label(workspace));
+                          model_.dirty.markAggregate();
+                      });
+                  });
     }
 
     // 53-D4: the current status-line model value (the active session's display

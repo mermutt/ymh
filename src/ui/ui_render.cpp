@@ -1345,6 +1345,15 @@ Element delete_confirm_badge(const Theme& theme) {
     return badge | ftxui::inverted | ftxui::bold;
 }
 
+Element stop_daemon_confirm_badge(const Theme& theme) {
+    Element badge = ftxui::text("press Ctrl+d again to stop daemon");
+    if (theme.color) {
+        return badge | ftxui::bgcolor(ftxui::Color::Red) | ftxui::color(ftxui::Color::White) |
+               ftxui::bold;
+    }
+    return badge | ftxui::inverted | ftxui::bold;
+}
+
 // 57-D3: build the armed target's one-line row as an hbox of
 // { name_element, text(" "), badge [, text(" "), dim(suffix)] }. The caller
 // builds the already-ellipsized `name_element`; the badge is a separate child so
@@ -2235,11 +2244,11 @@ Element render_dashboard(const UiModel& model, TerminalSize size, const Theme& t
         for (const std::size_t index : indices) {
             const DashboardRow& row = dashboard.rows[index];
             const bool armed =
-                dashboard.delete_arm == EscArm::Armed &&
-                dashboard.delete_target.has_value() &&
-                dashboard.delete_target->session.has_value() &&
-                dashboard.delete_target->workspace == row.workspace &&
-                *dashboard.delete_target->session == row.session;
+                dashboard.stop_arm == EscArm::Armed &&
+                dashboard.stop_target.has_value() &&
+                dashboard.stop_target->session.has_value() &&
+                dashboard.stop_target->workspace == row.workspace &&
+                *dashboard.stop_target->session == row.session;
             logical.push_back({dashboard_row_text(model, row, narrow), group, false,
                                index == dashboard.cursor, armed});
         }
@@ -2291,7 +2300,7 @@ Element render_dashboard(const UiModel& model, TerminalSize size, const Theme& t
             Elements cells;
             cells.push_back(std::move(line));
             cells.push_back(ftxui::text(" "));
-            cells.push_back(delete_confirm_badge(theme));
+            cells.push_back(stop_daemon_confirm_badge(theme));
             line = ftxui::hbox(std::move(cells));
         }
         list.push_back(std::move(line));

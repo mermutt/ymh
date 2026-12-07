@@ -1,7 +1,7 @@
 // The Ctrl+S / ArrowLeft dashboard is ymh's Claude Code-style agent view. This
 // drives the real key handlers through the additive `SupervisorHarness` seam:
-// Ctrl+D must arm on the first press, confirm on the second, and delete the
-// highlighted live session through its daemon.
+// Ctrl+D must arm on the first press, confirm on the second, and stop the
+// selected row's daemon. Stored sessions remain available to /resume.
 
 #include <gtest/gtest.h>
 
@@ -132,7 +132,7 @@ void drain_fully(SupervisorHarness& harness, int times = 4) {
 }
 
 // A live workspace with two sessions, backed by a stopped-but-attached
-// connection so the dashboard delete path runs without a real daemon.
+// connection so the dashboard paths run without a real daemon.
 struct DashboardFixture {
     explicit DashboardFixture(const std::string& name)
         : root(), registry(WorkspaceRegistry::open(registry_config(root.path()))) {
@@ -179,7 +179,7 @@ struct DashboardFixture {
 const SessionId DashboardFixture::kS1{"s1"};
 const SessionId DashboardFixture::kS2{"s2"};
 
-TEST(Dashboard, CtrlSOpensAndCtrlDArmsDeleteOnFirstPress) {
+TEST(Dashboard, CtrlSOpensAndCtrlDArmsDaemonStopOnFirstPress) {
     DashboardFixture fixture("ymh-dashboard-arm");
 
     ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::CtrlS));
@@ -189,23 +189,24 @@ TEST(Dashboard, CtrlSOpensAndCtrlDArmsDeleteOnFirstPress) {
     EXPECT_EQ(fixture.harness->model().dashboard.rows[0].session, DashboardFixture::kS1);
 
     ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::CtrlD));
-    EXPECT_EQ(fixture.harness->model().dashboard.delete_arm, EscArm::Armed);
-    ASSERT_TRUE(fixture.harness->model().dashboard.delete_target.has_value());
-    EXPECT_EQ(*fixture.harness->model().dashboard.delete_target->session,
+    EXPECT_EQ(fixture.harness->model().dashboard.stop_arm, EscArm::Armed);
+    ASSERT_TRUE(fixture.harness->model().dashboard.stop_target.has_value());
+    EXPECT_EQ(*fixture.harness->model().dashboard.stop_target->session,
               DashboardFixture::kS1);
+    EXPECT_EQ(fixture.harness->submitted_count("host.shutdown"), 0U);
     EXPECT_EQ(fixture.harness->submitted_count("session.delete"), 0U);
 
     // A cursor move disarms, exactly like the /resume popup.
     ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::ArrowDown));
-    EXPECT_EQ(fixture.harness->model().dashboard.delete_arm, EscArm::Disarmed);
-    EXPECT_FALSE(fixture.harness->model().dashboard.delete_target.has_value());
+    EXPECT_EQ(fixture.harness->model().dashboard.stop_arm, EscArm::Disarmed);
+    EXPECT_FALSE(fixture.harness->model().dashboard.stop_target.has_value());
     drain_fully(*fixture.harness);
-    EXPECT_EQ(fixture.harness->submitted_count("session.delete"), 0U);
+    EXPECT_EQ(fixture.harness->submitted_count("host.shutdown"), 0U);
 }
 
-TEST(Dashboard, CtrlDConfirmsAndDeletesTheLiveSession) {
-    DashboardFixture fixture("ymh-dashboard-delete");
-    fixture.harness->install_method_reply(std::string(protocol::method::kSessionDelete),
+TEST(Dashboard, CtrlDConfirmsAndStopsTheDaemonWithoutDeletingSessions) {
+    DashboardFixture fixture("ymh-dashboard-stop");
+    fixture.harness->install_method_reply(std::string(protocol::method::kHostShutdown),
                                           nlohmann::json::object(), 0);
 
     ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::CtrlS));
@@ -213,14 +214,19 @@ TEST(Dashboard, CtrlDConfirmsAndDeletesTheLiveSession) {
     ASSERT_EQ(fixture.harness->model().mode, UiMode::Dashboard);
 
     ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::CtrlD));
-    ASSERT_EQ(fixture.harness->model().dashboard.delete_arm, EscArm::Armed);
+    ASSERT_EQ(fixture.harness->model().dashboard.stop_arm, EscArm::Armed);
     ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::CtrlD));
     drain_fully(*fixture.harness);
 
-    EXPECT_EQ(fixture.harness->model().dashboard.delete_arm, EscArm::Disarmed);
-    EXPECT_EQ(fixture.harness->submitted_count("session.delete"), 1U);
-    EXPECT_EQ(fixture.harness->model().dashboard.rows.size(), 1U);
-    EXPECT_EQ(fixture.harness->model().dashboard.rows[0].session, DashboardFixture::kS2);
+    EXPECT_EQ(fixture.harness->model().dashboard.stop_arm, EscArm::Disarmed);
+    EXPECT_EQ(fixture.harness->submitted_count("host.shutdown"), 1U);
+    EXPECT_EQ(fixture.harness->submitted_count("session.delete"), 0U);
+    const std::optional<nlohmann::json> params =
+        fixture.harness->last_submitted_params(std::string(protocol::method::kHostShutdown));
+    ASSERT_TRUE(params.has_value());
+    EXPECT_EQ(params->at("reason").get<std::string>(), "workspace_stop");
+    // The session rows are untouched; a daemon stop is not a session delete.
+    EXPECT_EQ(fixture.harness->model().dashboard.rows.size(), 2U);
 }
 
 TEST(ResumePicker, TypeToSearchFiltersStoredSessions) {

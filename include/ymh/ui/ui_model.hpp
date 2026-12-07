@@ -779,12 +779,12 @@ struct DashboardModel {
     UiMode                    prev_mode = UiMode::Conversation;
     EscArm                    exit_arm = EscArm::Disarmed;
     std::optional<std::chrono::steady_clock::time_point> exit_armed_at;
-    // 51-D4.3 parity: the dashboard's own double-Ctrl+D delete arm. It is bound
-    // to the exact workspace+session row captured on the first press, so a
-    // cursor move or a catalog rebuild that removes the row disarms it.
-    EscArm                    delete_arm = EscArm::Disarmed;
-    std::optional<std::chrono::steady_clock::time_point> delete_armed_at;
-    std::optional<SwitcherCursor>                        delete_target;
+    // The dashboard's double-Ctrl+D daemon-stop arm. It is bound to the exact
+    // session row (and therefore its workspace daemon) captured on the first
+    // press; a cursor move or a rebuild that removes the row disarms it.
+    EscArm                    stop_arm = EscArm::Disarmed;
+    std::optional<std::chrono::steady_clock::time_point> stop_armed_at;
+    std::optional<SwitcherCursor>                        stop_target;
     std::set<DashboardGroup>                             collapsed;
 
     // 81-D2: `open` is the public base-selector flag (chain R). The snapshot
@@ -800,7 +800,7 @@ struct DashboardModel {
     void moveHome();
     void moveEnd();
     void toggle_collapse();
-    void disarm_delete();
+    void disarm_stop();
     [[nodiscard]] DashboardCounts counts() const;
 
 private:
