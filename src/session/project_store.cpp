@@ -159,6 +159,22 @@ std::optional<ProjectId> read_pointer(const std::filesystem::path& root) {
     return ProjectId{id};
 }
 
+class ScopedFd {
+public:
+    explicit ScopedFd(int fd) : fd_(fd) {}
+    ~ScopedFd() {
+        if (fd_ >= 0) {
+            ::close(fd_);
+        }
+    }
+    ScopedFd(const ScopedFd&)            = delete;
+    ScopedFd& operator=(const ScopedFd&) = delete;
+    [[nodiscard]] int get() const noexcept { return fd_; }
+
+private:
+    int fd_ = -1;
+};
+
 std::string hex_u64(std::uint64_t value) {
     constexpr char digits[] = "0123456789abcdef";
     std::array<char, 16> out{};
@@ -304,6 +320,15 @@ ProjectRecord resolve_project(const std::filesystem::path& root, std::string_vie
          root_text.compare(0, global_text.size(), global_text) == 0 &&
          root_text[global_text.size()] == '/')) {
         throw std::runtime_error("the global ymh store cannot be a project root");
+    }
+
+    // Serialize project creation/index updates across daemons and CLI
+    // processes so two first opens cannot mint different UUIDs for one root.
+    ensure_private_directory(projects_root());
+    ScopedFd index_lock(::open((projects_root() / ".index.lock").c_str(),
+                               O_RDWR | O_CREAT | O_CLOEXEC, 0600));
+    if (index_lock.get() < 0 || ::flock(index_lock.get(), LOCK_EX) != 0) {
+        throw std::runtime_error("cannot lock the global project index");
     }
 
     std::optional<ProjectRecord> project;
