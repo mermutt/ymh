@@ -250,6 +250,29 @@ TEST(ResumePicker, TypeToSearchFiltersStoredSessions) {
     EXPECT_EQ(fixture.harness->model().mode, UiMode::Switcher);
 }
 
+TEST(Dashboard, ExplicitDaemonStopSuppressesWatchedAutoRespawn) {
+    DashboardFixture fixture("ymh-dashboard-stop-watch");
+    {
+        std::filesystem::create_directories(fixture.root.path() / "ws" / ".ymh");
+        std::ofstream watch{fixture.root.path() / "ws" / ".ymh" / "watches.json",
+                            std::ios::binary | std::ios::trunc};
+        watch << R"({"schema":"ymh.watches/1","watches":[{"parent":"s1","session":"s2","every_ms":60000,"prompt":"check","label":""}]})";
+    }
+    fixture.harness->install_method_reply(std::string(protocol::method::kHostShutdown),
+                                          nlohmann::json::object(), 0);
+
+    ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::CtrlS));
+    drain_fully(*fixture.harness);
+    ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::CtrlD));
+    ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::CtrlD));
+    drain_fully(*fixture.harness);
+
+    const std::size_t before = fixture.harness->ensure_call_count(fixture.workspace);
+    fixture.harness->on_link_state(fixture.workspace, SupervisorLinkState::Dead, "stopped");
+    drain_fully(*fixture.harness);
+    EXPECT_EQ(fixture.harness->ensure_call_count(fixture.workspace), before);
+}
+
 TEST(Dashboard, TypeToSearchFiltersAndEscClears) {
     DashboardFixture fixture("ymh-dashboard-filter");
 

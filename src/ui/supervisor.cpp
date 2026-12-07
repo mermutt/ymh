@@ -1714,6 +1714,7 @@ private:
             push_notice("workspace not running: " + workspace_label(workspace));
             return;
         }
+        explicitly_stopped_.insert(workspace);
         push_notice("stopping " + workspace_label(workspace));
         model_.dirty.markAggregate();
         submit_to(workspace, std::string(protocol::method::kHostShutdown),
@@ -1721,6 +1722,7 @@ private:
                   [this, workspace](SupervisorReply reply) {
                       enqueue([this, workspace, reply = std::move(reply)]() {
                           if (!reply.ok) {
+                              explicitly_stopped_.erase(workspace);
                               push_notice("stop failed: " +
                                           (reply.error.empty() ? std::string{"request failed"}
                                                                : reply.error));
@@ -1931,6 +1933,9 @@ private:
     // the workspace and queues a coalesced spawn request for the owned worker;
     // `ensureRunning` blocks and must never run here.
     void ensure_workspace_running(const WorkspaceId& workspace, const SessionId& resume) {
+        // Any explicit user request to start work clears a previous Ctrl+D
+        // stop; the watchdog below then stops suppressing auto-respawn.
+        explicitly_stopped_.erase(workspace);
         ++ensure_call_counts_[workspace];
         if (options_.lifecycle == nullptr) {
             surface_notice(workspace, resume, "cannot start workspace");
@@ -2951,7 +2956,8 @@ private:
                 if (last.time_since_epoch().count() == 0 ||
                     now - last >= std::chrono::seconds(5)) {
                     last = now;
-                    if (workspace_has_persisted_watch(workspace)) {
+                    if (!explicitly_stopped_.contains(workspace) &&
+                        workspace_has_persisted_watch(workspace)) {
                         ensure_workspace_running(workspace, SessionId{});
                     }
                 }
@@ -5998,6 +6004,9 @@ private:
     // Coalesces auto-respawn attempts for a watched workspace whose daemon
     // died, so a reconnect storm does not spawn a daemon per attempt.
     std::map<WorkspaceId, std::chrono::steady_clock::time_point> last_dead_ensure_;
+    // Ctrl+D is an explicit stop, not a crash: do not let the watched-daemon
+    // auto-respawn fight the user. Cleared by any explicit start request.
+    std::set<WorkspaceId> explicitly_stopped_;
     std::map<WorkspaceId, std::unique_ptr<SupervisorConnection>> connections_;
     // 58-I22/A5: the children the view currently tracks, each mapped to the
     // workspace it was materialized in (recorded at track time, so a drop after
