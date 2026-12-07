@@ -22,24 +22,6 @@
 namespace ymh {
 namespace {
 
-int workspace_add(const std::vector<std::string>& args, std::ostream& out, std::ostream& err) {
-    if (args.size() < 2 || args[1].empty()) {
-        err << "usage: ymh workspace add <path>\n";
-        return 2;
-    }
-    try {
-        const auto registry = WorkspaceRegistry::open(default_registry_config());
-        const WorkspaceRecord record =
-            registry->registerWorkspace(std::filesystem::path{args[1]}, std::string{});
-        registry->importSessionsFromDisk(record.id, record.canonicalPath);
-        out << record.id.value << '\t' << record.canonicalPath.string() << '\n';
-        return 0;
-    } catch (const RegistryError& error) {
-        err << "ymh: workspace add failed: " << error.what() << '\n';
-        return 1;
-    }
-}
-
 std::size_t session_count(const WorkspaceRecord& record, WorkspaceRegistry& registry) {
     try {
         const std::optional<ProjectRecord> project =
@@ -168,9 +150,6 @@ int run_workspace_command(const std::vector<std::string>& args, std::ostream& ou
         err << "usage: ymh daemon <list|log|stop> ...\n";
         return 2;
     }
-    if (args[0] == "add") {
-        return workspace_add(args, out, err);
-    }
     if (args[0] == "list") {
         return workspace_list(out, err);
     }
@@ -257,83 +236,6 @@ int run_workspace_log(const std::vector<std::string>& args, std::size_t lines,
     for (const std::string& entry : tail) {
         out << entry << '\n';
     }
-    return 0;
-}
-
-int run_workspace_remove(const std::vector<std::string>& args, bool assume_yes, std::ostream& out,
-                         std::ostream& err) {
-    if (args.size() != 2 || args[1].empty()) {
-        err << "ymh: usage: ymh workspace remove <workspace-id|path|title-prefix> [--yes]\n";
-        return 2;
-    }
-
-    std::unique_ptr<WorkspaceRegistry> registry;
-    try {
-        registry = WorkspaceRegistry::open(default_registry_config());
-    } catch (const std::exception& registry_error) {
-        err << "ymh: registry unavailable: " << registry_error.what() << '\n';
-        return 3;
-    }
-
-    WorkspaceTargetResolution resolution = resolve_workspace_target(*registry, args[1]);
-    if (!resolution.ambiguous.empty()) {
-        err << "ymh: " << resolution.ambiguous.size() << " projects start with '" << args[1]
-            << "':\n";
-        for (const WorkspaceRecord& candidate : resolution.ambiguous) {
-            err << "  " << candidate.id.value << '\t' << candidate.canonicalPath.string() << '\t'
-                << candidate.displayTitle << '\n';
-        }
-        err << "ymh: provide more characters to identify one project\n";
-        return 2;
-    }
-    if (!resolution.resolved.has_value()) {
-        err << "ymh: unknown project: " << args[1] << '\n';
-        return 2;
-    }
-    const std::optional<WorkspaceRecord> record = std::move(resolution.resolved);
-
-    // 112-D2: a live daemon owns the row; removal is only for a stopped (or
-    // stale-claimed) workspace. `removeWorkspace` re-checks this under the lock.
-    if (registry->probeLiveness(record->id) == HostLiveness::Live ||
-        registry->probeLiveness(record->id) == HostLiveness::Remote) {
-        err << "ymh: workspace " << record->id.value
-            << " is running; stop it first: ymh workspace stop " << record->id.value << '\n';
-        return 1;
-    }
-
-    const std::vector<WorkspaceSessionRecord> sessions = registry->listSessions(record->id);
-    out << record->id.value << '\t' << record->canonicalPath.string() << '\t' << sessions.size()
-        << " session(s)\n";
-    // 51-I24: the registry row and its junctions go; the workspace's `.ymh`
-    // tree (including the session store) is left untouched.
-    out << "keeping " << (record->canonicalPath / ".ymh").string() << '\n';
-
-    if (!assume_yes) {
-        if (::isatty(STDIN_FILENO) == 0) {
-            err << "ymh: refusing to remove without --yes (stdin is not a terminal)\n";
-            return 1;
-        }
-        out << "remove the registry row and its session junctions? [y/N] ";
-        out.flush();
-        std::string answer;
-        std::getline(std::cin, answer);
-        if (answer != "y" && answer != "Y" && answer != "yes" && answer != "YES" &&
-            answer != "Yes") {
-            err << "ymh: declined\n";
-            return 1;
-        }
-    }
-
-    try {
-        for (const WorkspaceSessionRecord& session : sessions) {
-            registry->removeSession(record->id, session.sessionId);
-        }
-        registry->removeWorkspace(record->id);
-    } catch (const RegistryError& error) {
-        err << "ymh: workspace remove failed: " << error.what() << '\n';
-        return 1;
-    }
-    out << "removed " << record->id.value << '\n';
     return 0;
 }
 

@@ -54,15 +54,15 @@ bool at_least_medium(DoctorSeverity severity) {
 }
 
 std::string stop_command(const WorkspaceId& id) {
-    return "ymh workspace stop " + id.value + " --force";
+    return "ymh daemon stop " + id.value + " --force";
 }
 
 std::string reap_command(const WorkspaceId& id) {
-    return "ymh workspace stop " + id.value;
+    return "ymh daemon stop " + id.value;
 }
 
 std::string add_command(const fs::path& root) {
-    return "ymh workspace add " + root.string();
+    return "cd " + root.string() + " && ymh";
 }
 
 std::optional<WorkspaceId> registered_for_root(
