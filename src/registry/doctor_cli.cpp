@@ -61,7 +61,7 @@ int run_doctor(const DoctorOptions& options, std::ostream& out, std::ostream& er
         WorkspaceTargetResolution resolution =
             resolve_workspace_target(*registry, options.workspace);
         if (!resolution.ambiguous.empty()) {
-            err << "ymh: " << resolution.ambiguous.size() << " workspaces start with '"
+            err << "ymh: " << resolution.ambiguous.size() << " projects start with '"
                 << options.workspace << "':\n";
             for (const WorkspaceRecord& candidate : resolution.ambiguous) {
                 err << "  " << candidate.id.value << '\t' << candidate.canonicalPath.string()
@@ -70,7 +70,7 @@ int run_doctor(const DoctorOptions& options, std::ostream& out, std::ostream& er
             return 2;
         }
         if (!resolution.resolved.has_value()) {
-            err << "ymh: unknown workspace: " << options.workspace << '\n';
+            err << "ymh: unknown project: " << options.workspace << '\n';
             return 2;
         }
         rows.push_back(std::move(*resolution.resolved));

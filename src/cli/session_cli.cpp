@@ -212,7 +212,7 @@ int session_list(const std::filesystem::path& workspace, std::ostream& out, std:
     std::error_code error;
     const std::filesystem::path root = std::filesystem::canonical(workspace, error);
     if (error) {
-        err << "ymh: workspace not found: " << workspace << '\n';
+        err << "ymh: project not found: " << workspace << '\n';
         return 2;
     }
     if (!has_session_store(root)) {
@@ -265,7 +265,7 @@ int session_show(const std::filesystem::path& workspace,
     std::error_code error;
     const std::filesystem::path root = std::filesystem::canonical(workspace, error);
     if (error) {
-        err << "ymh: workspace not found: " << workspace << '\n';
+        err << "ymh: project not found: " << workspace << '\n';
         return 2;
     }
     if (const int status = require_store(root, err); status != 0) {
@@ -290,7 +290,7 @@ int session_show(const std::filesystem::path& workspace,
     const std::vector<Message> messages = deriveMessages(*header, events);
 
     out << "session  " << header->id.value << '\n';
-    out << "workspace " << header->cwd.string() << '\n';
+    out << "project " << header->cwd.string() << '\n';
     out << "created  " << format_time(header->createdAt) << '\n';
     out << "updated  " << format_time(header->updatedAt) << '\n';
     out << "kind     " << kind_name(header->kind) << '\n';
@@ -314,7 +314,7 @@ int session_replay(const std::filesystem::path& workspace,
     std::error_code error;
     const std::filesystem::path root = std::filesystem::canonical(workspace, error);
     if (error) {
-        err << "ymh: workspace not found: " << workspace << '\n';
+        err << "ymh: project not found: " << workspace << '\n';
         return 2;
     }
     if (const int status = require_store(root, err); status != 0) {
@@ -355,7 +355,7 @@ int session_fork(const std::filesystem::path& workspace,
     std::error_code error;
     const std::filesystem::path root = std::filesystem::canonical(workspace, error);
     if (error) {
-        err << "ymh: workspace not found: " << workspace << '\n';
+        err << "ymh: project not found: " << workspace << '\n';
         return 2;
     }
     if (const int status = require_store(root, err); status != 0) {
@@ -567,7 +567,7 @@ int session_prune(const PruneOptions& options, std::ostream& out, std::ostream& 
         return 2;
     }
     if (options.all && options.workspace.has_value()) {
-        err << "session prune: --workspace and --all are mutually exclusive\n";
+        err << "session prune: --project and --all are mutually exclusive\n";
         return 2;
     }
 
@@ -588,12 +588,12 @@ int session_prune(const PruneOptions& options, std::ostream& out, std::ostream& 
         std::error_code             error;
         const std::filesystem::path canonical = std::filesystem::canonical(requested, error);
         if (error) {
-            err << "ymh: workspace not found: " << requested << '\n';
+            err << "ymh: project not found: " << requested << '\n';
             return 2;
         }
         const std::optional<WorkspaceRecord> record = registry->findByCanonicalPath(canonical);
         if (!record.has_value()) {
-            err << "ymh: unregistered workspace: " << canonical << '\n';
+            err << "ymh: unregistered project: " << canonical << '\n';
             return 2;
         }
         targets.push_back(*record);

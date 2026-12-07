@@ -329,7 +329,7 @@ int run_config_command(const CliInvocation& invocation, std::ostream& out, std::
         return 1;
     }
     out << "  note: this file is read once, when a workspace daemon starts;\n"
-           "        after editing it run `ymh workspace stop <path>` (the next start\n"
+           "        after editing it run `ymh daemon stop <path>` (the next start\n"
            "        re-reads it) — a running daemon keeps the old policy.\n";
     return 0;
 }
@@ -495,23 +495,23 @@ constexpr std::chrono::milliseconds kOwnershipQueryTimeout{2'000};
 int report_target_error(const WorkspaceTargetResolution& resolution,
                         const std::string&                 target, std::ostream& err) {
     if (!resolution.ambiguous.empty()) {
-        err << "ymh: " << resolution.ambiguous.size() << " workspaces start with '" << target
+        err << "ymh: " << resolution.ambiguous.size() << " projects start with '" << target
             << "':\n";
         for (const WorkspaceRecord& candidate : resolution.ambiguous) {
             err << "  " << candidate.id.value << '\t' << candidate.canonicalPath.string() << '\t'
                 << candidate.displayTitle << '\n';
         }
-        err << "ymh: provide more characters to identify one workspace\n";
+        err << "ymh: provide more characters to identify one project\n";
         return 2;
     }
-    err << "ymh: unknown workspace: " << target << '\n';
+    err << "ymh: unknown project: " << target << '\n';
     return 2;
 }
 
 int run_workspace_stop(const std::vector<std::string>& args, bool force, std::ostream& out,
                        std::ostream& err) {
     if (args.size() > 2) {
-        err << "ymh: usage: ymh daemon stop [<workspace-id|path|title-prefix>] [--force]\n";
+        err << "ymh: usage: ymh daemon stop [<project-path|title|id>] [--force]\n";
         return 2;
     }
 
@@ -549,7 +549,7 @@ int run_workspace_stop(const std::vector<std::string>& args, bool force, std::os
         return 0;
     }
     if (liveness == HostLiveness::Remote) {
-        err << "ymh: workspace " << record.id.value
+        err << "ymh: project " << record.id.value
             << " is running on another host; stop it there\n";
         return 1;
     }
@@ -585,7 +585,7 @@ int run_workspace_stop(const std::vector<std::string>& args, bool force, std::os
     } catch (const std::exception& stop_error) {
         if (!force) {
             err << "ymh: cannot stop daemon: " << stop_error.what() << '\n'
-                << "ymh: inspect ownership with: ymh doctor --workspace " << record.id.value
+                << "ymh: inspect ownership with: ymh doctor --root " << record.id.value
                 << '\n';
             return 1;
         }
@@ -598,7 +598,7 @@ int run_workspace_stop(const std::vector<std::string>& args, bool force, std::os
                           *lock.bootId == record.host->bootId.value;
         if (!ours || killHint(*lock.pid) != KillHint::Alive) {
             err << "ymh: cannot stop daemon: " << stop_error.what() << '\n'
-                << "ymh: inspect ownership with: ymh doctor --workspace " << record.id.value
+                << "ymh: inspect ownership with: ymh doctor --root " << record.id.value
                 << '\n';
             return 1;
         }
@@ -660,7 +660,7 @@ std::optional<WorkspaceRecord> find_or_register_workspace(
         }
         return writer->registerWorkspace(canonical, canonical.filename().string());
     } catch (const std::exception& error) {
-        err << "ymh: cannot register workspace: " << error.what() << '\n';
+        err << "ymh: cannot register project: " << error.what() << '\n';
         return std::nullopt;
     }
 }
@@ -810,7 +810,7 @@ int run_supervisor_entry(const std::filesystem::path& root, const Config& config
     if (attached_existing) {
         const std::string note =
             "config: attached to a running daemon; permission edits apply from the next turn, "
-            "other edits need `ymh workspace restart <path>`";
+            "other edits need `ymh daemon stop <path>`";
         if (startup_notice.has_value()) {
             *startup_notice += "  ·  " + note;
         } else {
@@ -1322,10 +1322,10 @@ bool workspace_stop_may_proceed(std::size_t live_supervisors, std::size_t live_a
     if (force) {
         return true;
     }
-    out << "workspace " << workspace_label << " is in use by " << live_supervisors
+    out << "project " << workspace_label << " is in use by " << live_supervisors
         << " live supervisor(s) / " << live_automation << " client(s)\n";
     if (!interactive) {
-        err << "ymh: refusing to stop a workspace in use without confirmation; pass --force\n";
+        err << "ymh: refusing to stop a project daemon in use without confirmation; pass --force\n";
         return false;
     }
     out << "Stopping will disconnect them. Continue? [y/N] ";
@@ -1481,14 +1481,14 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
     std::string daemon_log_target;
     std::size_t daemon_log_lines = 200;
     daemon_log->add_option("target", daemon_log_target,
-                           "Project path, title, or workspace id (default: cwd)");
+                           "Project path, title, or project id (default: cwd)");
     daemon_log->add_option("--lines", daemon_log_lines, "Lines to print (0 = all)")
         ->default_val(200);
     CLI::App*   daemon_stop = daemon->add_subcommand("stop", "Stop a daemon");
     std::string daemon_stop_target;
     bool        daemon_stop_force = false;
     daemon_stop->add_option("target", daemon_stop_target,
-                            "Project path, title, or workspace id (default: cwd)");
+                            "Project path, title, or project id (default: cwd)");
     daemon_stop->add_flag("--force", daemon_stop_force,
                           "Stop live owners and escalate a wedged daemon (SIGTERM/SIGKILL)");
 
@@ -1508,7 +1508,7 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
     std::string session_prune_workspace;
     session_prune->add_flag("--empty", session_prune_empty, "Select unprompted root sessions");
     session_prune->add_option("--keep", session_prune_keep, "Keep the N most-recent sessions");
-    session_prune->add_flag("--all", session_prune_all, "Target every registered workspace");
+    session_prune->add_flag("--all", session_prune_all, "Target every registered project");
     session_prune->add_option("--project", session_prune_workspace, "Target one project root");
     session_prune->add_flag("--yes", session_prune_yes, "Apply (default: dry run)");
     session_prune->add_flag("--force", session_prune_force, "Allow the active session");
@@ -1699,7 +1699,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                                 err << overrides[index];
                             }
                             err << " to the running daemon for '" << root.string()
-                                << "'; stop it (`ymh workspace stop`) and retry\n";
+                                << "'; stop it (`ymh daemon stop`) and retry\n";
                             return 2;
                         }
                         std::unique_ptr<WorkspaceRegistry> writer =
@@ -1710,7 +1710,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                     }
                     if (row.has_value() && row->host.has_value() &&
                         reader->probeLiveness(row->id) == HostLiveness::Remote) {
-                        err << "ymh: workspace daemon is running on another host; "
+                        err << "ymh: project daemon is running on another host; "
                                "stop it there and retry\n";
                         return 2;
                     }

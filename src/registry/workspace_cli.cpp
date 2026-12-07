@@ -185,7 +185,7 @@ int run_workspace_command(const std::vector<std::string>& args, std::ostream& ou
 int run_workspace_log(const std::vector<std::string>& args, std::size_t lines,
                       std::ostream& out, std::ostream& err) {
     if (args.size() > 2) {
-        err << "ymh: usage: ymh daemon log [<workspace-id|path|title-prefix>] [--lines N]\n";
+        err << "ymh: usage: ymh daemon log [<project-path|title|id>] [--lines N]\n";
         return 2;
     }
 
@@ -213,7 +213,7 @@ int run_workspace_log(const std::vector<std::string>& args, std::size_t lines,
                 WorkspaceTargetResolution resolution =
                     resolve_workspace_target(*registry, args[1]);
                 if (!resolution.ambiguous.empty()) {
-                    err << "ymh: " << resolution.ambiguous.size() << " workspaces start with '"
+                    err << "ymh: " << resolution.ambiguous.size() << " projects start with '"
                         << args[1] << "':\n";
                     for (const WorkspaceRecord& record : resolution.ambiguous) {
                         err << "  " << record.id.value << '\t'
@@ -232,7 +232,7 @@ int run_workspace_log(const std::vector<std::string>& args, std::size_t lines,
         }
     }
     if (root.empty()) {
-        err << "ymh: unknown workspace: " << (args.size() >= 2 ? args[1] : std::string{})
+        err << "ymh: unknown project: " << (args.size() >= 2 ? args[1] : std::string{})
             << '\n';
         return 2;
     }
@@ -278,17 +278,17 @@ int run_workspace_remove(const std::vector<std::string>& args, bool assume_yes, 
 
     WorkspaceTargetResolution resolution = resolve_workspace_target(*registry, args[1]);
     if (!resolution.ambiguous.empty()) {
-        err << "ymh: " << resolution.ambiguous.size() << " workspaces start with '" << args[1]
+        err << "ymh: " << resolution.ambiguous.size() << " projects start with '" << args[1]
             << "':\n";
         for (const WorkspaceRecord& candidate : resolution.ambiguous) {
             err << "  " << candidate.id.value << '\t' << candidate.canonicalPath.string() << '\t'
                 << candidate.displayTitle << '\n';
         }
-        err << "ymh: provide more characters to identify one workspace\n";
+        err << "ymh: provide more characters to identify one project\n";
         return 2;
     }
     if (!resolution.resolved.has_value()) {
-        err << "ymh: unknown workspace: " << args[1] << '\n';
+        err << "ymh: unknown project: " << args[1] << '\n';
         return 2;
     }
     const std::optional<WorkspaceRecord> record = std::move(resolution.resolved);
