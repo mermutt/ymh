@@ -53,7 +53,7 @@ struct TempWorkspace {
     [[nodiscard]] ymh::PersistenceConfig persistence() const {
         ymh::PersistenceConfig config;
         config.db_path   = root / ".ymh" / "sessions.db";
-        config.lock_path = root / ".ymh" / "sessions.lock";
+        config.lock_path = root / ".ymh" / "daemon.lock";
         config.boot_id   = ymh::BootId{"test-boot"};
         return config;
     }

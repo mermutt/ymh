@@ -143,7 +143,7 @@ WorkspaceHistory read_workspace_history(const WorkspaceRecord& record, bool live
         config.db_path        = global_store ? global_db : db_path;
         config.lock_path      = global_store && project.has_value()
                                     ? project_store_lock_path(project->id)
-                                    : ymh_dir / "sessions.lock";
+                                    : ymh_dir / "daemon.lock";
         config.boot_id        = BootId{"catalog-read"};
         const std::unique_ptr<SessionPersistence> store = SessionPersistence::openReadOnly(config);
         for (const SessionHeader& header : store->list()) {

@@ -3716,7 +3716,7 @@ private:
         const std::filesystem::path root{workspace->cwd};
         PersistenceConfig           config;
         config.db_path   = root / ".ymh" / "sessions.db";
-        config.lock_path = root / ".ymh" / "sessions.lock";
+        config.lock_path = root / ".ymh" / "daemon.lock";
 
         const SessionId                session = workspace->activeSessionId();
         std::optional<SessionHeader>   header;

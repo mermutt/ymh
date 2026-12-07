@@ -951,7 +951,7 @@ HostLiveness WorkspaceRegistry::probeLiveness(WorkspaceId workspace) const {
     if (socketOwnerPid(record->host->socketPath).has_value()) {
         return HostLiveness::Live;
     }
-    // 111-D4: this probe must not create `<ws>/.ymh/sessions.lock`.
+    // 111-D4: this probe must not create `<ws>/.ymh/daemon.lock`.
     if (probeWorkspaceLock(record->canonicalPath, false).held) {
         return HostLiveness::Remote;
     }
@@ -1534,7 +1534,7 @@ std::size_t WorkspaceRegistry::importSessionsFromDisk(WorkspaceId workspace,
 
     PersistenceConfig persistence;
     persistence.db_path   = sessions_db;
-    persistence.lock_path = canonical / ".ymh" / "sessions.lock";
+    persistence.lock_path = canonical / ".ymh" / "daemon.lock";
     persistence.boot_id   = BootId{"registry-import"};
 
     std::vector<SessionHeader> source_sessions;

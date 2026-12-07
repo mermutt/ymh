@@ -456,7 +456,7 @@ int run_host_command(const std::vector<std::string>& args, std::ostream& out, st
     host_config.log_sink       = canonical / ".ymh" / "host.log";
     host_config.registry       = default_registry_config();
     host_config.persistence.db_path   = canonical / ".ymh" / "sessions.db";
-    host_config.persistence.lock_path = canonical / ".ymh" / "sessions.lock";
+    host_config.persistence.lock_path = canonical / ".ymh" / "daemon.lock";
     host_config.config                = std::move(config);
     host_config.config_digest         = config_digest;
     {

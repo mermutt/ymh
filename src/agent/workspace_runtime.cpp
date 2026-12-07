@@ -878,7 +878,7 @@ WorkspaceRuntime::create(WorkspaceRuntimeOptions options) {
         }
         // The project lock remains the daemon liveness lock and the
         // one-daemon-per-directory authority.
-        persistence_config.lock_path = options.root / ".ymh" / "sessions.lock";
+        persistence_config.lock_path = options.root / ".ymh" / "daemon.lock";
         try {
             std::unique_ptr<SessionPersistence> opened =
                 SessionPersistence::open(persistence_config);

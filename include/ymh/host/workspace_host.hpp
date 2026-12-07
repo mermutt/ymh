@@ -57,7 +57,7 @@ struct LLMProviderConfig;
 // exception escaping startup/serve.
 enum class HostExitCode : std::uint8_t {
     Ok                = 0,
-    WorkspaceBusy     = 10,  // another daemon holds sessions.lock (02 §5.1)
+    WorkspaceBusy     = 10,  // another daemon holds daemon.lock (02 §5.1)
     WorkspaceMissing  = 11,  // workspace root absent / not a directory
     StoreOpenFailed   = 12,  // 02 StoreOpenError / SchemaVersionError
     RegistryFailed    = 13,  // 03 RegistryError (open, corrupt, schema, lock)

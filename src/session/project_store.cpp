@@ -360,7 +360,7 @@ bool migrate_legacy_project_store(const ProjectRecord& project) {
         std::filesystem::is_directory(global_sessions, error) && !error;
 
     const int lock_fd =
-        ::open((project.root / ".ymh" / "sessions.lock").c_str(),
+        ::open((project.root / ".ymh" / "daemon.lock").c_str(),
                O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (lock_fd < 0) {
         return false;

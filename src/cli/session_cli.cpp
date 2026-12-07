@@ -82,7 +82,7 @@ bool has_session_store(const std::filesystem::path& workspace) {
 }
 
 std::filesystem::path lock_path(const std::filesystem::path& workspace) {
-    return workspace / ".ymh" / "sessions.lock";
+    return workspace / ".ymh" / "daemon.lock";
 }
 
 PersistenceConfig persistence_config(const std::filesystem::path& workspace) {

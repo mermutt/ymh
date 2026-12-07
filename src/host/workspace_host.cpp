@@ -1651,7 +1651,7 @@ HostConfig HostLifecycle::configFor(const WorkspaceRecord& record) const {
     config.config_digest  = config_digest(record);
     config.registry       = default_registry_config();
     config.persistence.db_path   = record.canonicalPath / ".ymh" / "sessions.db";
-    config.persistence.lock_path = record.canonicalPath / ".ymh" / "sessions.lock";
+    config.persistence.lock_path = record.canonicalPath / ".ymh" / "daemon.lock";
     config.require_owner         = true;
     config.watchdog_disabled     = false;
     // 87-D1/87-I3: the claim being replaced (captured pre-reap by `ensureRunning`,
@@ -1854,7 +1854,7 @@ AttachResult HostLifecycle::ensureRunning(WorkspaceId workspace, AttachIdentity 
     }
     LiveProbe probe = probeLive(*record, identity, budget, deadline, digest);
     const std::string lock_path =
-        (record->canonicalPath / ".ymh" / "sessions.lock").string();
+        (record->canonicalPath / ".ymh" / "daemon.lock").string();
     switch (probe.outcome) {
         case LiveProbeOutcome::Attached: {
             const protocol::HelloResult& hello = probe.connection->hello();

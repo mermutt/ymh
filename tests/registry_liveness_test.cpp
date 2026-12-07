@@ -63,7 +63,7 @@ TEST(RegistryLiveness, LocalSocketIsLiveRemoteLockIsRemoteAndFreeIsStale) {
     ::close(server);
     ::unlink(socket_path.c_str());
 
-    const std::filesystem::path lock_path = workspace.root / ".ymh" / "sessions.lock";
+    const std::filesystem::path lock_path = workspace.root / ".ymh" / "daemon.lock";
     const int lock_fd = ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     ASSERT_GE(lock_fd, 0);
     ASSERT_EQ(::flock(lock_fd, LOCK_EX | LOCK_NB), 0);

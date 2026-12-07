@@ -89,7 +89,7 @@ struct WorkspaceRuntimeOptions {
     // back to `root`.
     std::filesystem::path launch_dir;
     BootId                boot_id;  // minted once by the owner (02 §5.2)
-    // Daemon identity written into `<root>/.ymh/sessions.lock`. Empty in
+    // Daemon identity written into `<root>/.ymh/daemon.lock`. Empty in
     // headless/read-only uses; the daemon fills both.
     std::string           build;
     std::string           config_digest;
@@ -100,7 +100,7 @@ struct WorkspaceRuntimeOptions {
 
     // Claude-Code-style global session store: resolve the project UUID for
     // `root` and open `~/.ymh/projects/<id>/sessions`. The project lock stays
-    // `<root>/.ymh/sessions.lock`, so one daemon still owns the directory.
+    // `<root>/.ymh/daemon.lock`, so one daemon still owns the directory.
     // Tests with `store_factory` and legacy callers leave this false.
     bool use_global_session_store = false;
     // Resolved by the host to avoid a second index lookup; when present it

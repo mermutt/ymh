@@ -175,7 +175,7 @@ HeadlessResult run_headless(const HeadlessOptions& options) {
             err << "ymh: cannot open session store: " << runtime_error.detail << '\n';
         } else if (runtime_error.code == WorkspaceRuntimeErrorCode::WorkspaceBusy) {
             err << "ymh: workspace is busy: another ymh process holds "
-                << (root / ".ymh" / "sessions.lock")
+                << (root / ".ymh" / "daemon.lock")
                 << "; stop the running daemon or choose a different workspace\n";
         } else if (runtime_error.code == WorkspaceRuntimeErrorCode::ProviderSetupFailed) {
             err << "ymh: provider setup failed: " << runtime_error.detail << '\n';

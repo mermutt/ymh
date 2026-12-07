@@ -112,7 +112,7 @@ TEST(ShellGuard, SensitiveYmhReadsStayDenied) {
     TempWorkspace workspace;
     const std::string root = workspace.root.string();
     for (const std::string& target :
-         {".ymh/sessions/abc/events.jsonl", ".ymh/sessions.lock", ".ymh/config.jsonc",
+         {".ymh/sessions/abc/events.jsonl", ".ymh/daemon.lock", ".ymh/config.jsonc",
           ".ymh/permissions.jsonc", ".ymh/host.log", ".ymh/checkpoints/x",
           ".ymh/transcripts/t.jsonl", ".ymh/handoffs/h.md", ".ymh/mcp/m.stderr.log"}) {
         EXPECT_EQ(evaluate_shell(workspace.root, "cat " + target), PolicyVerdict::Deny)

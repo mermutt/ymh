@@ -85,7 +85,7 @@ TEST(SessionFileStore, ExplicitWorkspaceRootCanHostTheStoreElsewhere) {
     auto          config = workspace.persistence();
     config.workspace_root = workspace.root;
     config.db_path        = workspace.root / "global-project" / "sessions.db";
-    config.lock_path      = workspace.root / ".ymh" / "sessions.lock";
+    config.lock_path      = workspace.root / ".ymh" / "daemon.lock";
     const std::string id  = fresh_uuid();
     {
         auto store = SessionPersistence::open(config);
