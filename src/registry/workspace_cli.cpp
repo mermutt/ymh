@@ -16,6 +16,8 @@
 
 #include "ymh/registry/liveness.hpp"
 #include "ymh/registry/registry.hpp"
+#include "ymh/session/project_store.hpp"
+#include "ymh/session/session_persistence.hpp"
 
 namespace ymh {
 namespace {
@@ -35,6 +37,25 @@ int workspace_add(const std::vector<std::string>& args, std::ostream& out, std::
     } catch (const RegistryError& error) {
         err << "ymh: workspace add failed: " << error.what() << '\n';
         return 1;
+    }
+}
+
+std::size_t session_count(const WorkspaceRecord& record, WorkspaceRegistry& registry) {
+    try {
+        const std::optional<ProjectRecord> project =
+            find_project_by_root(record.canonicalPath);
+        if (!project.has_value()) {
+            return registry.listSessions(record.id).size();
+        }
+        PersistenceConfig config;
+        config.workspace_root = record.canonicalPath;
+        config.db_path        = project_dir(project->id) / "sessions.db";
+        config.lock_path      = project_store_lock_path(project->id);
+        config.boot_id        = BootId{"daemon-list"};
+        const auto store      = SessionPersistence::openReadOnly(config);
+        return store->list().size();
+    } catch (const std::exception&) {
+        return registry.listSessions(record.id).size();
     }
 }
 
@@ -70,7 +91,7 @@ int workspace_list(std::ostream& out, std::ostream& err) {
                 state = "stale";
             }
             out << record.id.value << '\t' << record.canonicalPath.string() << '\t'
-                << record.displayTitle << '\t' << registry->listSessions(record.id).size()
+                << record.displayTitle << '\t' << session_count(record, *registry)
                 << "\tstate=" << state;
             if (record.host.has_value()) {
                 out << "\thost=" << record.host->pid;
