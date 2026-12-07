@@ -971,6 +971,7 @@ public:
     bool                        writable = false;
     bool                        closed   = false;
     int                         lock_fd  = -1;
+    int                         store_lock_fd = -1;
     mutable std::mutex          mutex;
     std::set<std::string>       leases;
 
@@ -1009,6 +1010,11 @@ public:
             ignore_result(::flock(lock_fd, LOCK_UN));
             ::close(lock_fd);
             lock_fd = -1;
+        }
+        if (store_lock_fd >= 0) {
+            ignore_result(::flock(store_lock_fd, LOCK_UN));
+            ::close(store_lock_fd);
+            store_lock_fd = -1;
         }
     }
 
@@ -1298,6 +1304,38 @@ std::unique_ptr<SessionPersistence::Impl> SessionPersistence::Impl::create(
         const std::string text = diagnostic.dump();
         ignore_result(::ftruncate(impl.lock_fd, 0));
         ignore_result(::write(impl.lock_fd, text.data(), text.size()));
+
+        if (!config.store_lock_path.empty() &&
+            config.store_lock_path != config.lock_path) {
+            std::filesystem::create_directories(config.store_lock_path.parent_path(), error);
+            if (error) {
+                ignore_result(::flock(impl.lock_fd, LOCK_UN));
+                ::close(impl.lock_fd);
+                impl.lock_fd = -1;
+                throw StoreOpenError("cannot create store lock directory: " +
+                                     config.store_lock_path.parent_path().string());
+            }
+            impl.store_lock_fd = ::open(config.store_lock_path.c_str(),
+                                        O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+            if (impl.store_lock_fd < 0 ||
+                ::flock(impl.store_lock_fd, LOCK_EX | LOCK_NB) != 0) {
+                const int store_error = errno;
+                if (impl.store_lock_fd >= 0) {
+                    ::close(impl.store_lock_fd);
+                    impl.store_lock_fd = -1;
+                }
+                ignore_result(::flock(impl.lock_fd, LOCK_UN));
+                ::close(impl.lock_fd);
+                impl.lock_fd = -1;
+                if (store_error == EWOULDBLOCK || store_error == EAGAIN) {
+                    throw StoreOpenError(StoreOpenErrorCode::Locked,
+                                         "project session store is locked by another daemon: " +
+                                             config.store_lock_path.string());
+                }
+                throw StoreOpenError("cannot acquire project store lock: " +
+                                     config.store_lock_path.string());
+            }
+        }
     }
 
     const bool needs_migration = !marker_exists(impl.store_dir) && legacy_db_exists(config);

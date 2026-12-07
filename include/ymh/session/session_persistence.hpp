@@ -51,7 +51,11 @@ struct PersistenceConfig {
     // Legacy SQLite path. The file store lives in `<db_path-parent>/sessions/`;
     // this path is used only to discover and migrate an existing sessions.db.
     std::filesystem::path db_path;
+    // `<root>/.ymh/daemon.lock`: directory-scoped daemon liveness.
     std::filesystem::path lock_path;
+    // Optional global project store lock (one writer to a project's sessions
+    // even if the project policy directory is deleted underneath a daemon).
+    std::filesystem::path store_lock_path;
     // Explicit project-root override. The file store may live outside the
     // project (global `~/.ymh/projects/<id>/sessions`); this keeps the
     // "root exists" guard and the workspace-relative checkpoint/transcript

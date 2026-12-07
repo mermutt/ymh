@@ -90,7 +90,11 @@ PersistenceConfig persistence_config(const std::filesystem::path& workspace) {
     config.workspace_root = workspace;
     config.db_path        = database_path(workspace);
     config.lock_path      = lock_path(workspace);
-    config.boot_id        = mint_boot_id();
+    if (const std::optional<ProjectRecord> project = project_for(workspace);
+        project.has_value()) {
+        config.store_lock_path = project_store_lock_path(project->id);
+    }
+    config.boot_id = mint_boot_id();
     return config;
 }
 

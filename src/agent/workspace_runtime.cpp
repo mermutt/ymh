@@ -868,6 +868,7 @@ WorkspaceRuntime::create(WorkspaceRuntimeOptions options) {
                         "legacy session store is owned by another process"});
                 }
                 persistence_config.db_path = project_dir(project.id) / "sessions.db";
+                persistence_config.store_lock_path = project_store_lock_path(project.id);
                 project_record             = std::move(project);
             } catch (const std::exception& project_error) {
                 return std::unexpected(WorkspaceRuntimeError{
