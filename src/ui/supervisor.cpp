@@ -2932,6 +2932,14 @@ private:
             if (it == model_.workspaces.end()) {
                 return;
             }
+            // A DaemonShuttingDown notice (host.shutdown/daemon stop) is a
+            // deliberate stop, not a crash. Suppress watched auto-respawn.
+            const bool deliberate_stop =
+                state == SupervisorLinkState::Dead &&
+                it->second.daemonStatus == DaemonStatus::Stopping;
+            if (deliberate_stop) {
+                explicitly_stopped_.insert(workspace);
+            }
             it->second.daemonStatus = daemon_status_for(state);
             apply_daemon_status_liveness(it->second, it->second.daemonStatus);
             // A failed attach must be visible even when the workspace has no
