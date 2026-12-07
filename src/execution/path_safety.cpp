@@ -8,6 +8,8 @@
 #include <system_error>
 #include <vector>
 
+#include <unistd.h>
+
 namespace ymh {
 namespace {
 
@@ -129,15 +131,29 @@ bool path_is_global_state(const std::filesystem::path& candidate) {
     if (home == nullptr || *home == '\0' || !candidate.is_absolute()) {
         return false;
     }
-    const std::filesystem::path global =
-        (std::filesystem::path{home} / ".ymh").lexically_normal();
     const std::filesystem::path target = candidate.lexically_normal();
-    if (target == global) {
+    const auto is_under = [&target](const std::filesystem::path& root) {
+        const std::filesystem::path normalized = root.lexically_normal();
+        if (target == normalized) {
+            return true;
+        }
+        const std::filesystem::path relative = target.lexically_relative(normalized);
+        return !relative.empty() && !relative.is_absolute() &&
+               relative.begin()->string() != "..";
+    };
+    if (is_under(std::filesystem::path{home} / ".ymh")) {
         return true;
     }
-    const std::filesystem::path relative = target.lexically_relative(global);
-    return !relative.empty() && !relative.is_absolute() &&
-           *relative.begin() != "..";
+    if (const char* override = std::getenv("YMH_RUNTIME_DIR");
+        override != nullptr && *override != '\0' && is_under(override)) {
+        return true;
+    }
+    const char* temporary = std::getenv("TMPDIR");
+    const std::filesystem::path runtime_base =
+        (temporary != nullptr && *temporary != '\0') ? std::filesystem::path{temporary}
+                                                     : std::filesystem::path{"/tmp"};
+    return is_under(runtime_base /
+                    ("ymh-" + std::to_string(static_cast<long long>(::geteuid()))));
 }
 
 bool path_is_readable_git_metadata(const std::filesystem::path& canonical_root,
