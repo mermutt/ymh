@@ -188,7 +188,7 @@ std::filesystem::path effective_global_config(const CliInvocation& invocation) {
 }
 
 // 21-D17: the commands that scaffold and load config, and get config-derived
-// logging. `Workspace`/`Config`/`Version` run on defaults.
+// logging. `Daemon`/`Session`/`Doctor`/`Config`/`Version` run on defaults.
 bool command_loads_config(CliInvocation::Command command) {
     switch (command) {
         case CliInvocation::Command::Tui:
@@ -198,7 +198,7 @@ bool command_loads_config(CliInvocation::Command command) {
         case CliInvocation::Command::Replay:
         case CliInvocation::Command::Fork:
             return true;
-        case CliInvocation::Command::Workspace:
+        case CliInvocation::Command::Daemon:
         case CliInvocation::Command::Session:
         case CliInvocation::Command::Doctor:
         case CliInvocation::Command::Config:
@@ -511,7 +511,7 @@ int report_target_error(const WorkspaceTargetResolution& resolution,
 int run_workspace_stop(const std::vector<std::string>& args, bool force, std::ostream& out,
                        std::ostream& err) {
     if (args.size() > 2) {
-        err << "ymh: usage: ymh workspace stop [<workspace-id|path|title-prefix>] [--force]\n";
+        err << "ymh: usage: ymh daemon stop [<workspace-id|path|title-prefix>] [--force]\n";
         return 2;
     }
 
@@ -629,23 +629,6 @@ int run_workspace_stop(const std::vector<std::string>& args, bool force, std::os
         (void)registry->reapHost(record.id);
     }
     out << "stopped " << record.id.value << '\n';
-    return 0;
-}
-
-int run_workspace_restart(const std::vector<std::string>& args, bool force, std::ostream& out,
-                          std::ostream& err) {
-    std::vector<std::string> stop_args{"stop"};
-    if (args.size() == 2) {
-        stop_args.push_back(args[1]);
-    }
-    const int stop_code = run_workspace_stop(stop_args, force, out, err);
-    if (stop_code != 0) {
-        return stop_code;
-    }
-    // A daemon requires an owner, so restart cannot usefully pre-spawn one and
-    // then exit. Stop is the whole restart contract: the next `ymh` invocation
-    // spawns the current binary with the current config.
-    out << "ready: the next start uses ymh " << YMH_VERSION << '\n';
     return 0;
 }
 
@@ -1490,43 +1473,24 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
     add_common(*fork, invocation);
     fork->add_option("session", fork_session, "Session ID")->required();
 
-    CLI::App*   workspace = app.add_subcommand("workspace", "Workspace registry commands");
-    CLI::App*   workspace_add = workspace->add_subcommand("add", "Register a workspace");
-    std::string workspace_path;
-    workspace_add->add_option("path", workspace_path, "Workspace path")->required();
-    CLI::App*   workspace_list =
-        workspace->add_subcommand("list", "List registered workspaces and their daemon state");
-    CLI::App*   workspace_log =
-        workspace->add_subcommand("log", "Print the tail of a workspace daemon log");
-    std::string workspace_log_target;
-    std::size_t workspace_log_lines = 200;
-    workspace_log->add_option("target", workspace_log_target,
-                              "Workspace ID, path, title, or prefix (default: cwd)");
-    workspace_log->add_option("--lines", workspace_log_lines, "Lines to print (0 = all)")
+    CLI::App*   daemon = app.add_subcommand("daemon", "Live ymh daemon commands");
+    CLI::App*   daemon_list =
+        daemon->add_subcommand("list", "List live daemons and their state");
+    CLI::App*   daemon_log =
+        daemon->add_subcommand("log", "Print the tail of a daemon log");
+    std::string daemon_log_target;
+    std::size_t daemon_log_lines = 200;
+    daemon_log->add_option("target", daemon_log_target,
+                           "Project path, title, or workspace id (default: cwd)");
+    daemon_log->add_option("--lines", daemon_log_lines, "Lines to print (0 = all)")
         ->default_val(200);
-    CLI::App*   workspace_stop = workspace->add_subcommand("stop", "Stop a workspace daemon");
-    std::string workspace_stop_target;
-    bool        workspace_stop_force = false;
-    workspace_stop->add_option("target", workspace_stop_target,
-                               "Workspace ID, path, title, or prefix (default: cwd)");
-    workspace_stop->add_flag("--force", workspace_stop_force,
-                             "Stop live owners and escalate a wedged daemon (SIGTERM/SIGKILL)");
-    CLI::App*   workspace_restart = workspace->add_subcommand(
-        "restart", "Stop so the next start uses the current binary and config");
-    std::string workspace_restart_target;
-    bool        workspace_restart_force = false;
-    workspace_restart->add_option("target", workspace_restart_target,
-                                  "Workspace ID, path, title, or prefix (default: cwd)");
-    workspace_restart->add_flag("--force", workspace_restart_force,
-                                "Stop live owners and escalate a wedged daemon");
-    CLI::App*   workspace_remove = workspace->add_subcommand(
-        "remove", "Delete a stopped workspace's registry row (keeps <workspace>/.ymh)");
-    std::string workspace_remove_target;
-    bool        workspace_remove_yes = false;
-    workspace_remove->add_option("target", workspace_remove_target,
-                                 "Workspace ID, path, title, or unambiguous prefix of one")
-        ->required();
-    workspace_remove->add_flag("--yes", workspace_remove_yes, "Skip the confirmation prompt");
+    CLI::App*   daemon_stop = daemon->add_subcommand("stop", "Stop a daemon");
+    std::string daemon_stop_target;
+    bool        daemon_stop_force = false;
+    daemon_stop->add_option("target", daemon_stop_target,
+                            "Project path, title, or workspace id (default: cwd)");
+    daemon_stop->add_flag("--force", daemon_stop_force,
+                          "Stop live owners and escalate a wedged daemon (SIGTERM/SIGKILL)");
 
     CLI::App* doctor = app.add_subcommand("doctor", "Diagnose workspace ownership integrity");
     add_common(*doctor, invocation);
@@ -1561,7 +1525,7 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
     } catch (const CLI::CallForAllHelp&) {
         throw CLI::ParseError(app.help("", CLI::AppFormatMode::All), 0);
     } catch (const CLI::CallForHelp&) {
-        throw CLI::ParseError(help_text(app, {run, list, show, replay, fork, workspace, doctor, session, config}), 0);
+        throw CLI::ParseError(help_text(app, {run, list, show, replay, fork, daemon, doctor, session, config}), 0);
     }
 
     if (invocation.version_requested) {
@@ -1592,37 +1556,22 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
         invocation.session = fork_session;
         return invocation;
     }
-    if (workspace->parsed()) {
-        invocation.command = CliInvocation::Command::Workspace;
-        if (workspace_add->parsed()) {
-            invocation.workspace_args.emplace_back("add");
-            if (!workspace_path.empty()) {
-                invocation.workspace_args.push_back(workspace_path);
+    if (daemon->parsed()) {
+        invocation.command = CliInvocation::Command::Daemon;
+        if (daemon_list->parsed()) {
+            invocation.daemon_args.emplace_back("list");
+        } else if (daemon_log->parsed()) {
+            invocation.daemon_args.emplace_back("log");
+            if (!daemon_log_target.empty()) {
+                invocation.daemon_args.push_back(daemon_log_target);
             }
-        } else if (workspace_list->parsed()) {
-            invocation.workspace_args.emplace_back("list");
-        } else if (workspace_log->parsed()) {
-            invocation.workspace_args.emplace_back("log");
-            if (!workspace_log_target.empty()) {
-                invocation.workspace_args.push_back(workspace_log_target);
+            invocation.daemon_lines = daemon_log_lines;
+        } else if (daemon_stop->parsed()) {
+            invocation.daemon_args.emplace_back("stop");
+            if (!daemon_stop_target.empty()) {
+                invocation.daemon_args.push_back(daemon_stop_target);
             }
-            invocation.workspace_lines = workspace_log_lines;
-        } else if (workspace_stop->parsed()) {
-            invocation.workspace_args.emplace_back("stop");
-            if (!workspace_stop_target.empty()) {
-                invocation.workspace_args.push_back(workspace_stop_target);
-            }
-            invocation.workspace_force = workspace_stop_force;
-        } else if (workspace_restart->parsed()) {
-            invocation.workspace_args.emplace_back("restart");
-            if (!workspace_restart_target.empty()) {
-                invocation.workspace_args.push_back(workspace_restart_target);
-            }
-            invocation.workspace_force = workspace_restart_force;
-        } else if (workspace_remove->parsed()) {
-            invocation.workspace_args.emplace_back("remove");
-            invocation.workspace_args.push_back(workspace_remove_target);
-            invocation.workspace_yes = workspace_remove_yes;
+            invocation.daemon_force = daemon_stop_force;
         }
         return invocation;
     }
@@ -1796,25 +1745,16 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         case CliInvocation::Command::Fork:
             return session_fork(root, invocation.session, out, err);
 
-        case CliInvocation::Command::Workspace:
-            if (!invocation.workspace_args.empty() && invocation.workspace_args[0] == "log") {
-                return run_workspace_log(invocation.workspace_args, invocation.workspace_lines,
+        case CliInvocation::Command::Daemon:
+            if (!invocation.daemon_args.empty() && invocation.daemon_args[0] == "log") {
+                return run_workspace_log(invocation.daemon_args, invocation.daemon_lines,
                                          out, err);
             }
-            if (!invocation.workspace_args.empty() && invocation.workspace_args[0] == "stop") {
-                return run_workspace_stop(invocation.workspace_args, invocation.workspace_force,
+            if (!invocation.daemon_args.empty() && invocation.daemon_args[0] == "stop") {
+                return run_workspace_stop(invocation.daemon_args, invocation.daemon_force,
                                           out, err);
             }
-            if (!invocation.workspace_args.empty() &&
-                invocation.workspace_args[0] == "restart") {
-                return run_workspace_restart(invocation.workspace_args,
-                                             invocation.workspace_force, out, err);
-            }
-            if (!invocation.workspace_args.empty() && invocation.workspace_args[0] == "remove") {
-                return run_workspace_remove(invocation.workspace_args, invocation.workspace_yes,
-                                            out, err);
-            }
-            return run_workspace_command(invocation.workspace_args, out, err);
+            return run_workspace_command(invocation.daemon_args, out, err);
 
         case CliInvocation::Command::Doctor: {
             DoctorOptions options;

@@ -27,7 +27,7 @@ struct CliInvocation {
         Show,
         Replay,
         Fork,
-        Workspace,
+        Daemon,
         Session,
         Doctor,
         Config,
@@ -50,10 +50,9 @@ struct CliInvocation {
     std::string reasoning_effort;
     bool        verbose = false;
     bool        version_requested = false;
-    bool        workspace_force = false;   // `workspace stop --force` (§4.6)
-    bool        workspace_yes = false;     // `workspace remove --yes`
-    std::size_t workspace_lines = 200;     // `workspace log --lines` (0 => all)
-    std::vector<std::string> workspace_args;
+    bool        daemon_force = false;   // `daemon stop --force`
+    std::size_t daemon_lines = 200;     // `daemon log --lines` (0 => all)
+    std::vector<std::string> daemon_args;
 
     // 88-A1: `ymh doctor --json`.
     bool        doctor_json = false;

@@ -55,9 +55,13 @@ int workspace_list(std::ostream& out, std::ostream& err) {
             // the sidecar-flock truth beside them: `running` (claim + held
             // lock), `stale` (claim, lock free) or `stopped` (no claim).
             const HostLiveness liveness = registry->probeLiveness(record.id);
+            if (liveness == HostLiveness::Absent) {
+                // `daemon list` is the live-process view, not the registry.
+                continue;
+            }
             const WorkspaceLockProbe lock =
                 probeWorkspaceLock(record.canonicalPath, false);
-            const char*        state    = "stopped";
+            const char*        state    = "stale";
             if (liveness == HostLiveness::Live) {
                 state = "running";
             } else if (liveness == HostLiveness::Remote) {
@@ -81,7 +85,7 @@ int workspace_list(std::ostream& out, std::ostream& err) {
         }
         return 0;
     } catch (const RegistryError& error) {
-        err << "ymh: workspace list failed: " << error.what() << '\n';
+        err << "ymh: daemon list failed: " << error.what() << '\n';
         return 1;
     }
 }
@@ -141,7 +145,7 @@ WorkspaceTargetResolution resolve_workspace_target(const WorkspaceRegistry& regi
 int run_workspace_command(const std::vector<std::string>& args, std::ostream& out,
                           std::ostream& err) {
     if (args.empty()) {
-        err << "usage: ymh workspace <add|list|log|stop|restart|remove> ...\n";
+        err << "usage: ymh daemon <list|log|stop> ...\n";
         return 2;
     }
     if (args[0] == "add") {
@@ -160,7 +164,7 @@ int run_workspace_command(const std::vector<std::string>& args, std::ostream& ou
 int run_workspace_log(const std::vector<std::string>& args, std::size_t lines,
                       std::ostream& out, std::ostream& err) {
     if (args.size() > 2) {
-        err << "ymh: usage: ymh workspace log [<workspace-id|path|title-prefix>] [--lines N]\n";
+        err << "ymh: usage: ymh daemon log [<workspace-id|path|title-prefix>] [--lines N]\n";
         return 2;
     }
 
