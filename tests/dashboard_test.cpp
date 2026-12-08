@@ -238,7 +238,7 @@ TEST(Dashboard, CtrlDConfirmsAndStopsTheDaemonWithoutDeletingSessions) {
     const std::optional<nlohmann::json> params =
         fixture.harness->last_submitted_params(std::string(protocol::method::kHostShutdown));
     ASSERT_TRUE(params.has_value());
-    EXPECT_EQ(params->at("reason").get<std::string>(), "workspace_stop");
+    EXPECT_EQ(params->at("reason").get<std::string>(), "daemon_stop");
     // The session rows are untouched; a daemon stop is not a session delete.
     EXPECT_EQ(fixture.harness->model().dashboard.rows.size(), 2U);
 }

@@ -134,7 +134,7 @@ enum class ShutdownReason : std::uint8_t {
     StartupFailure,   // a startup step failed after partial state was created
     LastSupervisor,   // the last owner's confirmed exit (§4.4)
     NoOwners,         // owner watchdog: K(d) false for owner_grace (§5.1)
-    WorkspaceStop,    // `ymh workspace stop` administrative override (§4.6)
+    DaemonStop,    // `ymh workspace stop` administrative override (§4.6)
 };
 
 // JSON-RPC 2.0 request id: integer or string, echoed verbatim (T9).
@@ -527,7 +527,7 @@ struct RestoreReport {
 [[nodiscard]] bool role_matches_profile(ClientRole role, ServerProfile profile) noexcept;
 
 // Total parser with a fail-safe fallback (16 §7.4): only `"last_supervisor"`
-// and `"workspace_stop"` are recognized; anything else, including a missing
+// and `"daemon_stop"` (legacy `"workspace_stop"`) are recognized; anything else, including a missing
 // reason, maps to ClientRequest (which admission still checks).
 [[nodiscard]] ShutdownReason parse_shutdown_reason(std::string_view reason) noexcept;
 [[nodiscard]] std::string_view to_string(ShutdownReason reason) noexcept;

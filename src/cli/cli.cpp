@@ -508,7 +508,7 @@ int report_target_error(const WorkspaceTargetResolution& resolution,
     return 2;
 }
 
-int run_workspace_stop(const std::vector<std::string>& args, bool force, std::ostream& out,
+int run_daemon_stop(const std::vector<std::string>& args, bool force, std::ostream& out,
                        std::ostream& err) {
     if (args.size() > 2) {
         err << "ymh: usage: ymh daemon stop [<project-path|title|id>] [--force]\n";
@@ -574,13 +574,13 @@ int run_workspace_stop(const std::vector<std::string>& args, bool force, std::os
                          kOwnershipQueryTimeout)
                 .get<protocol::OwnershipView>();
         const bool interactive = ::isatty(STDIN_FILENO) != 0;
-        if (!workspace_stop_may_proceed(view.live_supervisors, view.live_automation, force,
+        if (!daemon_stop_may_proceed(view.live_supervisors, view.live_automation, force,
                                         interactive, std::cin, out, err, record.id.value)) {
             connection.close();
             return 1;
         }
         [[maybe_unused]] const nlohmann::json reply = connection.request(
-            protocol::method::kHostShutdown, {{"reason", "workspace_stop"}});
+            protocol::method::kHostShutdown, {{"reason", "daemon_stop"}});
         connection.close();
     } catch (const std::exception& stop_error) {
         if (!force) {
@@ -1313,7 +1313,7 @@ std::vector<std::string> daemon_override_flags(const CliInvocation& invocation) 
     return flags;
 }
 
-bool workspace_stop_may_proceed(std::size_t live_supervisors, std::size_t live_automation,
+bool daemon_stop_may_proceed(std::size_t live_supervisors, std::size_t live_automation,
                                 bool force, bool interactive, std::istream& in, std::ostream& out,
                                 std::ostream& err, const std::string& workspace_label) {
     if (live_supervisors + live_automation == 0) {
@@ -1751,7 +1751,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                                          out, err);
             }
             if (!invocation.daemon_args.empty() && invocation.daemon_args[0] == "stop") {
-                return run_workspace_stop(invocation.daemon_args, invocation.daemon_force,
+                return run_daemon_stop(invocation.daemon_args, invocation.daemon_force,
                                           out, err);
             }
             return run_workspace_command(invocation.daemon_args, out, err);

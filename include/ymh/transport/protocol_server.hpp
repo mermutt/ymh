@@ -225,7 +225,7 @@ private:
 
     // 16 §4.4 (O-H2): io-thread admission pre-check run BEFORE requestShutdown
     // latches Draining. `caller` is the dispatching connection; `reason` is the
-    // parsed wire reason. Only `workspace_stop` bypasses the owner checks.
+    // parsed wire reason. Only `daemon_stop` bypasses the owner checks.
     [[nodiscard]] bool admit_shutdown(const Connection& caller, ShutdownReason reason) const;
 
     [[nodiscard]] HostStatus compose_status(const Connection& conn) const;

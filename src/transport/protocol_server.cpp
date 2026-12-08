@@ -1279,7 +1279,7 @@ void ProtocolServer::set_owner_liveness_sink(OwnerLivenessSink sink) {
 }
 
 bool ProtocolServer::admit_shutdown(const Connection& caller, ShutdownReason reason) const {
-    if (reason == ShutdownReason::WorkspaceStop) {
+    if (reason == ShutdownReason::DaemonStop) {
         return true;
     }
 

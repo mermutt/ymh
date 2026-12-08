@@ -75,7 +75,7 @@ enum class ShutdownReason : std::uint8_t {
     StartupFailure,   // a startup step failed after partial state was created
     LastSupervisor,   // the last owner's confirmed exit (§4.4)
     NoOwners,         // owner watchdog: K(d) false for owner_grace (§5.1)
-    WorkspaceStop,    // `ymh workspace stop` administrative override (§4.6)
+    DaemonStop,    // `ymh workspace stop` administrative override (§4.6)
 };
 
 // 16 §7.4 (G3): the two conversions between the daemon reason and its transport

@@ -73,14 +73,14 @@ struct CliInvocation {
 [[nodiscard]] CliInvocation parse_cli(const std::vector<std::string>& args);
 [[nodiscard]] CliInvocation parse_cli(int argc, char** argv);
 
-// 16 §4.6 step 3: the `ymh workspace stop` confirmation contract. Returns true
+// 16 §4.6 step 3: the `ymh daemon stop` confirmation contract. Returns true
 // when the stop may proceed: no live owners, or `--force`, or an interactive
 // "yes". `interactive` is false when stdin is not a terminal (scripted use); a
 // stop with live owners is then declined unless `force`. Prints the in-use
 // notice/prompt to `out` and a refusal hint to `err`. Pure I/O (no transport),
-// so the CLI decision is unit-testable; `run_workspace_stop` is its only
+// so the CLI decision is unit-testable; `run_daemon_stop` is its only
 // production caller.
-[[nodiscard]] bool workspace_stop_may_proceed(std::size_t live_supervisors,
+[[nodiscard]] bool daemon_stop_may_proceed(std::size_t live_supervisors,
                                               std::size_t live_automation, bool force,
                                               bool interactive, std::istream& in,
                                               std::ostream& out, std::ostream& err,

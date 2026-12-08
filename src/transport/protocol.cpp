@@ -94,7 +94,7 @@ constexpr std::array<WireEnumEntry<ShutdownReason>, 6> kShutdownReasons{{
     {ShutdownReason::StartupFailure, "startup_failure"},
     {ShutdownReason::LastSupervisor, "last_supervisor"},
     {ShutdownReason::NoOwners, "no_owners"},
-    {ShutdownReason::WorkspaceStop, "workspace_stop"},
+    {ShutdownReason::DaemonStop, "daemon_stop"},
 }};
 
 [[nodiscard]] std::int64_t to_ms(std::chrono::milliseconds value) noexcept {
@@ -270,9 +270,13 @@ std::string_view to_string(ShutdownReason reason) noexcept {
 }
 
 ShutdownReason parse_shutdown_reason(std::string_view reason) noexcept {
+    if (reason == "workspace_stop") {
+        // Pre-daemon-stop clients used the old administrative override name.
+        return ShutdownReason::DaemonStop;
+    }
     const auto parsed = parse_wire_enum(kShutdownReasons, reason);
     if (parsed.has_value()) {
-        if (*parsed == ShutdownReason::LastSupervisor || *parsed == ShutdownReason::WorkspaceStop) {
+        if (*parsed == ShutdownReason::LastSupervisor || *parsed == ShutdownReason::DaemonStop) {
             return *parsed;
         }
     }

@@ -519,8 +519,8 @@ protocol::ShutdownReason to_protocol(ShutdownReason reason) noexcept {
             return protocol::ShutdownReason::LastSupervisor;
         case ShutdownReason::NoOwners:
             return protocol::ShutdownReason::NoOwners;
-        case ShutdownReason::WorkspaceStop:
-            return protocol::ShutdownReason::WorkspaceStop;
+        case ShutdownReason::DaemonStop:
+            return protocol::ShutdownReason::DaemonStop;
     }
     return protocol::ShutdownReason::ClientRequest;
 }
@@ -537,8 +537,8 @@ ShutdownReason from_protocol(protocol::ShutdownReason reason) noexcept {
             return ShutdownReason::LastSupervisor;
         case protocol::ShutdownReason::NoOwners:
             return ShutdownReason::NoOwners;
-        case protocol::ShutdownReason::WorkspaceStop:
-            return ShutdownReason::WorkspaceStop;
+        case protocol::ShutdownReason::DaemonStop:
+            return ShutdownReason::DaemonStop;
     }
     return ShutdownReason::ClientRequest;
 }
@@ -1875,23 +1875,23 @@ AttachResult HostLifecycle::ensureRunning(WorkspaceId workspace, AttachIdentity 
                                         " turn(s) in flight"};
             }
             // A newer client is the fresh owner: replace the daemon even when
-            // older clients are attached. `workspace_stop` is the existing
+            // older clients are attached. `daemon_stop` is the existing
             // administrative override; `active_turns == 0` is the safety gate.
             bool shutdown_requested = false;
             try {
                 (void)probe.connection->request(protocol::method::kHostShutdown,
-                                                {{"reason", "workspace_stop"}});
+                                                {{"reason", "daemon_stop"}});
                 shutdown_requested = true;
             } catch (const std::exception&) {
                 // Automation profiles cannot call host.shutdown. Re-ask over the
-                // Interactive control channel; `workspace_stop` is the
+                // Interactive control channel; `daemon_stop` is the
                 // administrative override, and `active_turns == 0` is the gate.
             }
             if (!shutdown_requested) {
                 try {
                     std::unique_ptr<HostConnection> control = connect_to(record->host->socketPath);
                     (void)control->request(protocol::method::kHostShutdown,
-                                           {{"reason", "workspace_stop"}});
+                                           {{"reason", "daemon_stop"}});
                     shutdown_requested = true;
                     control->close();
                 } catch (const std::exception&) {

@@ -1683,7 +1683,7 @@ private:
     // The dashboard's Ctrl+D stops a daemon, not a session: the first press
     // arms the highlighted row's workspace, and a second press on the same row
     // within `kEscArmTimeout` sends an owner-bypassing `host.shutdown` with
-    // `workspace_stop`. Sessions remain in the store and therefore in /resume.
+    // `daemon_stop`. Sessions remain in the store and therefore in /resume.
     bool handle_dashboard_stop() {
         DashboardModel& dashboard = model_.dashboard;
         if (dashboard.cursor >= dashboard.rows.size()) {
@@ -1718,7 +1718,7 @@ private:
         push_notice("stopping " + workspace_label(workspace));
         model_.dirty.markAggregate();
         submit_to(workspace, std::string(protocol::method::kHostShutdown),
-                  nlohmann::json{{"reason", "workspace_stop"}},
+                  nlohmann::json{{"reason", "daemon_stop"}},
                   [this, workspace](SupervisorReply reply) {
                       enqueue([this, workspace, reply = std::move(reply)]() {
                           if (!reply.ok) {
