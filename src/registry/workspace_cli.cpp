@@ -29,12 +29,21 @@ std::size_t session_count(const WorkspaceRecord& record, WorkspaceRegistry& regi
         if (!project.has_value()) {
             return registry.listSessions(record.id).size();
         }
+        std::error_code error;
+        const bool global_store =
+            (std::filesystem::is_directory(project_sessions_root(project->id), error) &&
+             !error) ||
+            (std::filesystem::is_regular_file(project_dir(project->id) / "sessions.db",
+                                              error) &&
+             !error);
         PersistenceConfig config;
         config.workspace_root = record.canonicalPath;
-        config.db_path        = project_dir(project->id) / "sessions.db";
-        config.lock_path      = project_store_lock_path(project->id);
-        config.boot_id        = BootId{"daemon-list"};
-        const auto store      = SessionPersistence::openReadOnly(config);
+        config.db_path = global_store ? project_dir(project->id) / "sessions.db"
+                                      : record.canonicalPath / ".ymh" / "sessions.db";
+        config.lock_path = global_store ? project_store_lock_path(project->id)
+                                        : record.canonicalPath / ".ymh" / "daemon.lock";
+        config.boot_id = BootId{"daemon-list"};
+        const auto store = SessionPersistence::openReadOnly(config);
         return store->list().size();
     } catch (const std::exception&) {
         return registry.listSessions(record.id).size();
@@ -43,14 +52,6 @@ std::size_t session_count(const WorkspaceRecord& record, WorkspaceRegistry& regi
 
 int workspace_list(std::ostream& out, std::ostream& err) {
     const RegistryConfig config = default_registry_config();
-    // 111-D3: a machine that has never opened a workspace has no registry.db.
-    // Listing the empty set is not an error (`openReadOnly` neither creates the
-    // file nor bootstraps). A non-`ENOENT` stat error still surfaces below.
-    std::error_code exists_error;
-    const bool      exists = std::filesystem::exists(config.db_path, exists_error);
-    if (!exists && !exists_error) {
-        return 0;
-    }
     try {
         const auto registry = WorkspaceRegistry::openReadOnly(config);
         for (const WorkspaceRecord& record : registry->listWorkspaces()) {
