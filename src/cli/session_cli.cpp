@@ -59,9 +59,18 @@ std::optional<ProjectRecord> project_for(const std::filesystem::path& workspace)
     }
 }
 
+bool has_global_store(const ProjectRecord& project) {
+    std::error_code error;
+    return (std::filesystem::is_directory(project_sessions_root(project.id), error) &&
+            !error) ||
+           (std::filesystem::is_regular_file(project_dir(project.id) / "sessions.db",
+                                             error) &&
+            !error);
+}
+
 std::filesystem::path database_path(const std::filesystem::path& workspace) {
     if (const std::optional<ProjectRecord> project = project_for(workspace);
-        project.has_value()) {
+        project.has_value() && has_global_store(*project)) {
         return project_dir(project->id) / "sessions.db";
     }
     return workspace / ".ymh" / "sessions.db";
@@ -69,7 +78,7 @@ std::filesystem::path database_path(const std::filesystem::path& workspace) {
 
 std::filesystem::path store_dir(const std::filesystem::path& workspace) {
     if (const std::optional<ProjectRecord> project = project_for(workspace);
-        project.has_value()) {
+        project.has_value() && has_global_store(*project)) {
         return project_sessions_root(project->id);
     }
     return workspace / ".ymh" / "sessions";
@@ -91,7 +100,7 @@ PersistenceConfig persistence_config(const std::filesystem::path& workspace) {
     config.db_path        = database_path(workspace);
     config.lock_path      = lock_path(workspace);
     if (const std::optional<ProjectRecord> project = project_for(workspace);
-        project.has_value()) {
+        project.has_value() && has_global_store(*project)) {
         config.store_lock_path = project_store_lock_path(project->id);
     }
     config.boot_id = mint_boot_id();
