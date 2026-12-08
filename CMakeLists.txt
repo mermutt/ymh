@@ -777,7 +777,6 @@ target_link_libraries(ymh_registry
         ymh::core
     PRIVATE
         nlohmann_json::nlohmann_json
-        SQLite3::SQLite3
         ymh::session
         ymh::warnings
 )
