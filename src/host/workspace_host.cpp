@@ -804,6 +804,7 @@ HostExitCode WorkspaceHost::Impl::startup() {
         return HostExitCode::WorkspaceMissing;
     }
 
+    const bool socket_was_default = config_.socket_path.empty();
     if (config_.socket_path.empty()) {
         try {
             config_.socket_path = local_host_socket_path(config_.workspace.value);
@@ -878,6 +879,19 @@ HostExitCode WorkspaceHost::Impl::startup() {
     if (!ensureWorkspaceRegistered()) {
         std::fprintf(stderr, "ymh --host: workspace registration failed\n");
         return HostExitCode::RegistryFailed;
+    }
+    // The project UUID is the daemon identity now. If the caller used an
+    // unrelated --workspace placeholder, the registry may have resolved the
+    // canonical root to a different id; rebind the default runtime socket to
+    // the actual project so discovery/liveness agree.
+    if (socket_was_default) {
+        try {
+            config_.socket_path = local_host_socket_path(config_.workspace.value);
+        } catch (const std::exception& socket_error) {
+            std::fprintf(stderr, "ymh --host: cannot resolve socket path: %s\n",
+                         socket_error.what());
+            return HostExitCode::StartupRejected;
+        }
     }
 
     // 46-D2.3 / NEW-4: resolve the workspace id before building the runtime;
