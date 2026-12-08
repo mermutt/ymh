@@ -283,6 +283,21 @@ std::optional<ProjectRecord> find_project_by_root(const std::filesystem::path& r
     return std::nullopt;
 }
 
+bool update_project_title(const ProjectId& id, std::string_view title) {
+    std::optional<ProjectRecord> project = load_project(id);
+    if (!project.has_value()) {
+        return false;
+    }
+    project->title     = std::string{title};
+    project->updatedAt = now_ms();
+    try {
+        write_project_record(*project);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 std::vector<ProjectRecord> list_projects() {
     std::vector<ProjectRecord> projects;
     std::error_code            error;

@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -135,7 +136,11 @@ void drain_fully(SupervisorHarness& harness, int times = 4) {
 // connection so the dashboard paths run without a real daemon.
 struct DashboardFixture {
     explicit DashboardFixture(const std::string& name)
-        : root(), registry(WorkspaceRegistry::open(registry_config(root.path()))) {
+        : previous_home(std::getenv("HOME") == nullptr ? std::string{} : std::getenv("HOME")),
+          root(), registry(WorkspaceRegistry::open(registry_config(root.path()))) {
+        const std::filesystem::path home = root.path() / "home";
+        std::filesystem::create_directories(home);
+        ::setenv("HOME", home.c_str(), 1);
         std::filesystem::create_directories(root.path() / "ws");
         row       = registry->registerWorkspace(root.path() / "ws", name);
         workspace = row.id;
@@ -169,6 +174,15 @@ struct DashboardFixture {
     static const SessionId kS1;
     static const SessionId kS2;
 
+    ~DashboardFixture() {
+        if (previous_home.empty()) {
+            ::unsetenv("HOME");
+        } else {
+            ::setenv("HOME", previous_home.c_str(), 1);
+        }
+    }
+
+    std::string                        previous_home;
     TempDir                            root;
     std::unique_ptr<WorkspaceRegistry> registry;
     WorkspaceRecord                    row;

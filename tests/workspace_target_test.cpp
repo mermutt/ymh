@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 
@@ -21,8 +22,13 @@ struct RegistryFixture {
     std::unique_ptr<WorkspaceRegistry>     registry;
     WorkspaceRecord                        alpha;
     WorkspaceRecord                        beta;
+    std::string                            previous_home;
 
     RegistryFixture() {
+        previous_home = std::getenv("HOME") == nullptr ? std::string{} : std::getenv("HOME");
+        const std::filesystem::path home = workspace.root / "home";
+        std::filesystem::create_directories(home);
+        ::setenv("HOME", home.c_str(), 1);
         std::filesystem::create_directories(workspace.root / "alpha");
         std::filesystem::create_directories(workspace.root / "beta");
         std::filesystem::create_directories(workspace.root / "scan");
@@ -36,6 +42,14 @@ struct RegistryFixture {
                                             "alpha");
         beta = registry->registerWorkspace(std::filesystem::canonical(workspace.root / "beta"),
                                            "beta");
+    }
+
+    ~RegistryFixture() {
+        if (previous_home.empty()) {
+            ::unsetenv("HOME");
+        } else {
+            ::setenv("HOME", previous_home.c_str(), 1);
+        }
     }
 };
 

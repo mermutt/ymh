@@ -52,6 +52,7 @@ struct ProjectRecord {
 [[nodiscard]] std::optional<ProjectRecord> find_project_by_root(
     const std::filesystem::path& root);
 [[nodiscard]] std::vector<ProjectRecord> list_projects();
+bool update_project_title(const ProjectId& id, std::string_view title);
 
 // Resolve the project for `root`:
 //   1. `<root>/.ymh/project` pointer, updating a moved root;
