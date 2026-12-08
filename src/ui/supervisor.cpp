@@ -4975,6 +4975,12 @@ private:
     bool handle_switcher_delete(const ftxui::Event& event) {
         (void)event;
         SwitcherOverlayModel& switcher = model_.switcher;
+        if (!switcher.cursor.session.has_value()) {
+            // There is no registry row to delete any more. Project history is
+            // removed explicitly from the filesystem.
+            push_notice("project history is removed with rm -rf ~/.ymh/projects/<id>");
+            return true;
+        }
         const auto now = std::chrono::steady_clock::now();
         const bool expired = switcher.delete_armed_at.has_value() &&
                              now - *switcher.delete_armed_at >= kEscArmTimeout;

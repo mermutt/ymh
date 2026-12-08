@@ -323,12 +323,11 @@ WorkspaceRecord WorkspaceRegistry::registerWorkspace(
 }
 
 void WorkspaceRegistry::removeWorkspace(WorkspaceId id) {
-    std::error_code error;
-    std::filesystem::remove_all(project_dir(ProjectId{id.value}), error);
-    if (error) {
-        throw RegistryError(RegistryErrorCode::OpenFailed,
-                            "cannot remove project index: " + error.message());
-    }
+    // There is no manageable workspace row. Project history/policy is deleted
+    // explicitly with the filesystem, never through a lifecycle command.
+    (void)id;
+    throw RegistryError(RegistryErrorCode::WorkspaceNotEmpty,
+                        "project data is removed with rm -rf");
 }
 
 void WorkspaceRegistry::setDisplayTitle(WorkspaceId id, std::string title) {
