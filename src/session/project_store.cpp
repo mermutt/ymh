@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -16,6 +17,7 @@
 #include <unistd.h>
 
 #include <nlohmann/json.hpp>
+#include <sqlite3.h>
 
 namespace ymh {
 namespace {
@@ -27,6 +29,9 @@ constexpr std::string_view kPointerSchema  = "ymh.project-pointer/1";
 constexpr std::string_view kProjectsDir    = "projects";
 constexpr std::string_view kSessionsDir    = "sessions";
 constexpr std::string_view kStoreLockName  = "store.lock";
+
+std::atomic<bool> g_registry_migration_running{false};
+void              migrate_legacy_registry_once();
 
 std::int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -299,6 +304,7 @@ bool update_project_title(const ProjectId& id, std::string_view title) {
 }
 
 std::vector<ProjectRecord> list_projects() {
+    migrate_legacy_registry_once();
     std::vector<ProjectRecord> projects;
     std::error_code            error;
     const std::filesystem::directory_iterator end;
@@ -322,6 +328,7 @@ std::vector<ProjectRecord> list_projects() {
 }
 
 ProjectRecord resolve_project(const std::filesystem::path& root, std::string_view title) {
+    migrate_legacy_registry_once();
     const std::filesystem::path canonical = canonical_existing(root);
     const std::filesystem::path home      = home_root();
     if (canonical == home) {
@@ -375,6 +382,86 @@ ProjectRecord resolve_project(const std::filesystem::path& root, std::string_vie
     write_pointer(canonical, project->id);
     return *project;
 }
+
+namespace {
+void migrate_legacy_registry_once() {
+    if (g_registry_migration_running.exchange(true)) {
+        return;
+    }
+    struct Reset {
+        ~Reset() { g_registry_migration_running.store(false); }
+    } reset;
+
+    try {
+        const std::filesystem::path marker =
+            global_project_root() / ".legacy-registry-migrated";
+        std::error_code error;
+        if (std::filesystem::exists(marker, error) && !error) {
+            return;
+        }
+
+        std::filesystem::path state;
+        if (const char* xdg = std::getenv("XDG_STATE_HOME");
+            xdg != nullptr && *xdg != '\0') {
+            state = std::filesystem::path{xdg} / "ymh";
+        } else {
+            state = home_root() / ".local" / "state" / "ymh";
+        }
+        const std::filesystem::path database = state / "registry.db";
+        if (!std::filesystem::is_regular_file(database, error) || error) {
+            ensure_private_directory(global_project_root());
+            atomic_write(marker, "no-legacy-registry\n");
+            return;
+        }
+
+        sqlite3* db = nullptr;
+        if (sqlite3_open_v2(database.c_str(), &db,
+                            SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nullptr) !=
+            SQLITE_OK) {
+            if (db != nullptr) {
+                sqlite3_close_v2(db);
+            }
+            return;
+        }
+        struct Closer {
+            sqlite3* db;
+            ~Closer() { sqlite3_close_v2(db); }
+        } closer{db};
+
+        sqlite3_stmt* statement = nullptr;
+        if (sqlite3_prepare_v2(db,
+                               "SELECT canonical_path, display_title FROM workspaces",
+                               -1, &statement, nullptr) != SQLITE_OK) {
+            return;
+        }
+        std::vector<std::pair<std::string, std::string>> rows;
+        while (sqlite3_step(statement) == SQLITE_ROW) {
+            const unsigned char* path = sqlite3_column_text(statement, 0);
+            const unsigned char* title = sqlite3_column_text(statement, 1);
+            if (path != nullptr) {
+                rows.emplace_back(reinterpret_cast<const char*>(path),
+                                  title == nullptr
+                                      ? std::string{}
+                                      : std::string{reinterpret_cast<const char*>(title)});
+            }
+        }
+        sqlite3_finalize(statement);
+
+        for (const auto& [path, title] : rows) {
+            std::error_code path_error;
+            if (std::filesystem::is_directory(path, path_error) && !path_error) {
+                try {
+                    (void)resolve_project(path, title);
+                } catch (const std::exception&) {
+                }
+            }
+        }
+        ensure_private_directory(global_project_root());
+        atomic_write(marker, "migrated\n");
+    } catch (const std::exception&) {
+    }
+}
+} // namespace
 
 bool migrate_legacy_project_store(const ProjectRecord& project) {
     const std::filesystem::path legacy_dir = project.root / ".ymh" / "sessions";

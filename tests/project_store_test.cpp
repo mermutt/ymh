@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <sqlite3.h>
+
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -119,6 +121,30 @@ TEST_F(ProjectStoreTest, RuntimeKeyIsStableAndPathIndependent) {
     const std::string second = runtime_key_for_root(root / ".");
     EXPECT_EQ(first, second);
     EXPECT_EQ(first.size(), 16U);
+}
+
+TEST_F(ProjectStoreTest, ImportsLegacyRegistryRootsOnce) {
+    const fs::path root = workspace_.root / "legacy-project";
+    fs::create_directories(root);
+    const fs::path state = fs::path{std::getenv("HOME")} / ".local" / "state" / "ymh";
+    fs::create_directories(state);
+
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open((state / "registry.db").c_str(), &db), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(db,
+                          "CREATE TABLE workspaces(canonical_path TEXT, display_title TEXT);",
+                          nullptr, nullptr, nullptr),
+              SQLITE_OK);
+    const std::string insert = "INSERT INTO workspaces VALUES('" + root.string() +
+                               "', 'legacy-title');";
+    ASSERT_EQ(sqlite3_exec(db, insert.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
+    sqlite3_close_v2(db);
+
+    const std::vector<ProjectRecord> projects = list_projects();
+    ASSERT_EQ(projects.size(), 1U);
+    EXPECT_EQ(projects.front().root, fs::canonical(root));
+    EXPECT_EQ(projects.front().title, "legacy-title");
+    ASSERT_EQ(list_projects().size(), 1U);
 }
 
 TEST_F(ProjectStoreTest, ListsProjectsInRootOrder) {
