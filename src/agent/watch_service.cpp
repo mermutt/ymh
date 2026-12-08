@@ -34,6 +34,14 @@ constexpr std::string_view kSchema = "ymh.watches/1";
 constexpr std::chrono::seconds kMinInterval{10};
 constexpr std::chrono::hours   kMaxInterval{24};
 constexpr std::size_t          kMaxPromptBytes = 8u * 1024u;
+constexpr std::string_view kMonitorProtocol =
+    "\n\n---\nWatch monitor protocol (dedicated session; the user does not see this "
+    "conversation):\n"
+    "- If this check contains anything the user must know, call the `notify` tool once "
+    "before your final answer with a one-line summary (channel/sender and the gist, at "
+    "most 200 bytes). The tool only rings/shows an alert; it does not send a message.\n"
+    "- If there is nothing new, reply exactly `quiet` and do not call notify.\n"
+    "- Never post, reply, react, mark read, or edit anything.";
 
 std::string_view trim_ascii(std::string_view text) {
     while (!text.empty() &&
@@ -551,7 +559,7 @@ void WatchService::fire(const WatchSpec& spec) {
         message.role = Role::User;
         ContentBlock block;
         block.kind = ContentBlockKind::Text;
-        block.text = spec.prompt;
+        block.text = spec.prompt + std::string{kMonitorProtocol};
         message.content.push_back(std::move(block));
         message.source = plugin_message_source("watch", ContextFormed{});
         if (agent->send(std::move(message)) != InboxResult::Accepted) {

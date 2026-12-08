@@ -249,7 +249,7 @@ TEST(WatchService, CreatesAndUsesADedicatedMonitor) {
 
     service.tick(std::chrono::steady_clock::now() + std::chrono::seconds{11});
     ASSERT_EQ(agent->sent().size(), 1U);
-    EXPECT_EQ(first_text(agent->sent().front()), "check mchat");
+    EXPECT_NE(first_text(agent->sent().front()).find("check mchat"), std::string::npos);
 }
 
 TEST(WatchService, UpgradesLegacyInSessionWatch) {
@@ -343,7 +343,7 @@ TEST(WatchService, ResumesAndFiresTheFirstCheckImmediately) {
     // resume_persisted made the first tick due immediately; no interval wait.
     restored.tick(std::chrono::steady_clock::now());
     ASSERT_EQ(agent->sent().size(), 1U);
-    EXPECT_EQ(first_text(agent->sent().front()), "check mchat");
+    EXPECT_NE(first_text(agent->sent().front()).find("check mchat"), std::string::npos);
 }
 
 TEST(WatchService, FiresOnlyWhenTheAgentIsIdle) {
@@ -362,7 +362,8 @@ TEST(WatchService, FiresOnlyWhenTheAgentIsIdle) {
     const auto base = std::chrono::steady_clock::now();
     service.tick(base + std::chrono::seconds{11});
     ASSERT_EQ(agent->sent().size(), 1U);
-    EXPECT_EQ(first_text(agent->sent().front()), "check mchat");
+    EXPECT_NE(first_text(agent->sent().front()).find("check mchat"), std::string::npos);
+    EXPECT_NE(first_text(agent->sent().front()).find("notify"), std::string::npos);
     ASSERT_TRUE(agent->sent().front().source.has_value());
     EXPECT_EQ(agent->sent().front().source->plugin, "watch");
 
