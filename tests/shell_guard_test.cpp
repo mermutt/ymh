@@ -319,6 +319,25 @@ TEST(ShellGuard, QuotedGitMetadataSubstitutionIsAllowed) {
     EXPECT_EQ(evaluate_shell(workspace.root, command), PolicyVerdict::Allow);
 }
 
+TEST(ShellGuard, LsMayGlobGitMetadataNamesButCatMayNot) {
+    TempWorkspace workspace;
+    std::filesystem::create_directories(workspace.root / ".git");
+    EXPECT_EQ(evaluate_shell(workspace.root, "ls .git/*.lock"), PolicyVerdict::Allow);
+    EXPECT_EQ(evaluate_shell(workspace.root, "ls .git/*"), PolicyVerdict::Allow);
+    EXPECT_EQ(evaluate_shell(workspace.root, "cat .git/*.lock"), PolicyVerdict::Deny);
+}
+
+TEST(ShellGuard, GitStatusDiagnosticWithLockNameGlobIsAllowed) {
+    TempWorkspace workspace;
+    std::filesystem::create_directories(workspace.root / ".git");
+    const std::string command =
+        "cd " + workspace.root.string() +
+        " && git log --oneline -3; echo ===; cat .git/MERGE_HEAD 2>/dev/null; "
+        "ls .git/*.lock 2>/dev/null; git status | head -20";
+    EXPECT_EQ(evaluate_shell(workspace.root, command), PolicyVerdict::Allow);
+    EXPECT_FALSE(critical_for(workspace.root, command).critical);
+}
+
 TEST(ShellGuard, QuotedGitConfigSubstitutionStaysDenied) {
     TempWorkspace workspace;
     const std::string command = "echo \"$(cat .git/config)\"";

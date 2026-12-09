@@ -2104,8 +2104,15 @@ std::vector<std::size_t> grep_glob_option_tokens(const std::vector<Token>& toks,
 bool git_metadata_readable(std::string_view text, std::string_view executable,
                            const RootSet& roots,
                            const std::filesystem::path& cwd) {
-    if (text.empty() || text.front() == '-' || text.find_first_of("*?[") != std::string_view::npos ||
+    const bool has_glob = text.find_first_of("*?[") != std::string_view::npos;
+    if (text.empty() || text.front() == '-' ||
         text.find_first_of("=@<>:'\"`;&|(){}") != std::string_view::npos) {
+        return false;
+    }
+    // `ls` only prints names/metadata. Allow its `.git` globs (for example
+    // `ls .git/*.lock`); content-reading verbs still stay denied for globs
+    // because they could match config/hooks/credentials.
+    if (has_glob && executable != "ls") {
         return false;
     }
     std::filesystem::path target;
