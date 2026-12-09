@@ -21,6 +21,10 @@ namespace {
 
 constexpr std::size_t kReplayBatch = 256;
 
+// A daemon restart can fire several persisted watches before the TUI attaches.
+// Keep the spool bounded; the notify tool already caps each message at ~200 B.
+constexpr std::size_t kMaxPendingNotifications = 32;
+
 [[nodiscard]] std::int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::system_clock::now().time_since_epoch())
@@ -237,6 +241,10 @@ void ProtocolServer::dispatch_request(Connection& conn, const Request& request) 
         }
         if (auto result = handle_hello(conn, request)) {
             respond(conn, request.id, std::move(*result));
+            // Deliver attention produced before this client attached only after
+            // the hello result, so the client is initialized when it processes
+            // the notice.
+            flush_pending_notifications(conn);
         }
         return;
     }
@@ -1092,17 +1100,42 @@ void ProtocolServer::onMcpServerStatus(std::string detail) {
 void ProtocolServer::onNotification(const SessionId& session, std::string detail) {
     // Attention is host-wide: a supervisor viewing another session (or another
     // workspace) must still ring. Automation clients get the session event
-    // instead, so they are not included here.
+    // instead, so they are not included here. With no Interactive client, spool
+    // the notice for the next hello; a daemon restart resumes watched monitors
+    // before the TUI connects, and dropping that first check hides the very
+    // event the watch was meant to deliver.
+    HostNotice notice{HostNoticeKind::Notification, config_.workspace, session,
+                      std::move(detail)};
+    bool       delivered = false;
     for (auto& entry : connections_) {
         Connection& conn = entry.second;
         if (conn.dropped || !conn.hello_done || conn.profile != ServerProfile::Interactive) {
             continue;
         }
-        enqueue(conn, notification_json(
-                         notify::kHostEvent,
-                         to_json_value(HostNotice{HostNoticeKind::Notification,
-                                                  config_.workspace, session,
-                                                  std::move(detail)})));
+        enqueue(conn, notification_json(notify::kHostEvent, to_json_value(notice)));
+        delivered = delivered || !conn.dropped;
+    }
+    if (delivered) {
+        return;
+    }
+    if (pending_notifications_.size() >= kMaxPendingNotifications) {
+        pending_notifications_.pop_front();
+    }
+    pending_notifications_.push_back(std::move(notice));
+}
+
+void ProtocolServer::flush_pending_notifications(Connection& conn) {
+    if (pending_notifications_.empty() || conn.dropped || !conn.hello_done ||
+        conn.profile != ServerProfile::Interactive) {
+        return;
+    }
+    std::deque<HostNotice> pending;
+    pending.swap(pending_notifications_);
+    for (const HostNotice& notice : pending) {
+        enqueue(conn, notification_json(notify::kHostEvent, to_json_value(notice)));
+        if (conn.dropped) {
+            break;
+        }
     }
 }
 

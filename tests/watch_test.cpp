@@ -381,6 +381,26 @@ TEST(WatchService, FiresOnlyWhenTheAgentIsIdle) {
     EXPECT_EQ(agent->sent().size(), 2U);
 }
 
+TEST(WatchService, RecoversAfterAMonitorTurnFailed) {
+    TempWorkspace workspace;
+    NullLogger    logger;
+    const SessionId session{"46464646-4646-4646-8646-464646464646"};
+    auto            agent = std::make_shared<FakeAgent>(session);
+    WatchService    service(
+        [agent](const SessionId& id) {
+            return id.value == agent->session().value ? std::static_pointer_cast<Agent>(agent)
+                                                      : std::shared_ptr<Agent>{};
+        },
+        workspace.root / ".ymh" / "watches.json", logger, false);
+
+    ASSERT_TRUE(service.set(session, std::chrono::seconds{10}, "check mchat"));
+    // A failed turn leaves the agent terminal; the next tick must still enqueue.
+    agent->state_ = AgentState::Error;
+    service.tick(std::chrono::steady_clock::now() + std::chrono::seconds{11});
+    ASSERT_EQ(agent->sent().size(), 1U);
+    EXPECT_NE(first_text(agent->sent().front()).find("check mchat"), std::string::npos);
+}
+
 TEST(WatchService, FireSurvivesALeaseLostAppend) {
     TempWorkspace workspace;
     NullLogger    logger;

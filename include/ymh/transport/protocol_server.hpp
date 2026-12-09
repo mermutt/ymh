@@ -202,6 +202,11 @@ private:
     [[nodiscard]] bool is_subscribed_interactive(const Connection& conn,
                                                  const SessionId& session) const;
 
+    // Attention notices are host-wide. When no Interactive client is attached
+    // yet (a daemon restart resumes watched monitors before the TUI connects),
+    // spool them and deliver on the next Interactive `host.hello`.
+    void flush_pending_notifications(Connection& conn);
+
     void respond(Connection& conn, const RequestId& id, nlohmann::json result);
     void respond_error(Connection& conn, const RequestId& id, int code, std::string message,
                        nlohmann::json data = {});
@@ -237,6 +242,9 @@ private:
     TransportHost&        host_;
     ProtocolServerConfig  config_;
     std::map<std::uint64_t, Connection> connections_;
+    // Bounded io-thread spool: attention notices produced while no Interactive
+    // client was attached. Flushed once to the next Interactive hello.
+    std::deque<HostNotice> pending_notifications_;
     std::uint64_t         next_client_{1};
     std::uint64_t         next_subscription_{1};
 

@@ -411,7 +411,9 @@ void HostRuntime::startForwarding() {
             if (event.payload.is_object()) {
                 message = event.payload.value("message", std::string{});
             }
-            if (server_ != nullptr) {
+            if (notification_forwarder_) {
+                notification_forwarder_(event.session_id, std::move(message));
+            } else if (server_ != nullptr) {
                 server_->onNotification(event.session_id, std::move(message));
             }
             if (live_forwarder_) {
@@ -436,6 +438,10 @@ void HostRuntime::startForwarding() {
 
 void HostRuntime::setShutdownHook(std::function<void(ymh::ShutdownReason)> hook) {
     shutdown_hook_ = std::move(hook);
+}
+
+void HostRuntime::setNotificationForwarder(NotificationForwarder forwarder) {
+    notification_forwarder_ = std::move(forwarder);
 }
 
 void HostRuntime::setOwnerSnapshotSource(OwnerSnapshotSource source) {

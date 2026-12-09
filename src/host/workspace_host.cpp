@@ -675,6 +675,7 @@ private:
     void restoreCwd();
     void forwardEvent(const EventRecord& record);
     void forwardLiveEvent(const Event& event);
+    void forwardNotification(const SessionId& session, std::string detail);
     void forwardHandoffNotice(const SessionId& session, std::string detail);
     void armSignals();
     void armHeartbeat();
@@ -984,6 +985,14 @@ HostExitCode WorkspaceHost::Impl::startup() {
         });
     host_runtime_->setShutdownHook(
         [this](ShutdownReason reason) { requestShutdown(reason); });
+    // `notify` is published on the agent's thread. Marshal the attention notice
+    // onto the io thread before ProtocolServer fans it out; the server spools it
+    // when no Interactive client is attached yet (a daemon restart resumes
+    // watched monitors before the TUI connects).
+    host_runtime_->setNotificationForwarder(
+        [this](const SessionId& session, std::string detail) {
+            forwardNotification(session, std::move(detail));
+        });
 
     if (project_.has_value()) {
         checkpoints_ = std::make_unique<CheckpointStore>(
@@ -1243,6 +1252,16 @@ void WorkspaceHost::Impl::forwardLiveEvent(const Event& event) {
         transport_->post([this, event] {
             if (protocol_ != nullptr) {
                 protocol_->onLiveEvent(event);
+            }
+        });
+    }
+}
+
+void WorkspaceHost::Impl::forwardNotification(const SessionId& session, std::string detail) {
+    if (transport_ != nullptr && transport_->running()) {
+        transport_->post([this, session, detail = std::move(detail)]() mutable {
+            if (protocol_ != nullptr) {
+                protocol_->onNotification(session, std::move(detail));
             }
         });
     }

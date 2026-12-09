@@ -550,7 +550,15 @@ void WatchService::fire(const WatchSpec& spec) {
     if (!agent || agent->disposed()) {
         return;
     }
-    if (agent->state() != AgentState::Idle || agent->hasPendingWork()) {
+    const AgentState state = agent->state();
+    // A failed monitor turn leaves the agent in the terminal `Error` state.
+    // `send()`/`enqueue()` resets that to Idle and starts a fresh turn, so a
+    // transient provider failure must not wedge the watch until the daemon
+    // restarts. Busy states still skip this tick instead of stacking turns.
+    if (state != AgentState::Idle && state != AgentState::Error) {
+        return;
+    }
+    if (agent->hasPendingWork()) {
         return;
     }
 
@@ -564,6 +572,11 @@ void WatchService::fire(const WatchSpec& spec) {
         message.source = plugin_message_source("watch", ContextFormed{});
         if (agent->send(std::move(message)) != InboxResult::Accepted) {
             logger_.warn("watch: prompt for " + spec.session.value + " was not accepted");
+        } else if (agent->state() == AgentState::Error) {
+            // The next tick retries an Error agent (see the guard above); log the
+            // failure because the monitor session itself is not user-visible.
+            logger_.warn("watch: monitor check for " + spec.session.value +
+                         " failed; retrying next interval");
         }
     } catch (const std::exception& error) {
         // A watch is advisory: a lost lease or store failure must never take

@@ -90,6 +90,13 @@ public:
     // `ProtocolServer::onHandoffResult` directly (single-threaded tests only).
     using HandoffNoticeForwarder = std::function<void(const SessionId&, std::string)>;
 
+    // Attention (`notify`) is published on the event producer's thread. The
+    // daemon wires this seam to `TransportServer::post` so the ProtocolServer
+    // fan-out and its pre-attach spool stay io-thread confined. When unset,
+    // HostRuntime calls `ProtocolServer::onNotification` directly
+    // (single-threaded tests only).
+    using NotificationForwarder = std::function<void(const SessionId&, std::string)>;
+
     // A wire error: the numeric JSON-RPC/application code plus the stable
     // `data.kind` token (errata §4.4, E12). Exposed so the daemon and the test
     // suite can assert the mapping table without provoking every failure.
@@ -141,6 +148,9 @@ public:
     // ---- daemon hooks (Wave 3) ---------------------------------------------
     void setShutdownHook(std::function<void(ymh::ShutdownReason)> hook);
     void setState(protocol::HostState state) noexcept;
+    // Late-bind the io-thread notification seam (the daemon sets this before
+    // resuming watches). Idempotent; an unset seam keeps the direct fallback.
+    void setNotificationForwarder(NotificationForwarder forwarder);
 
     // 16 §5.1/§7.4: the daemon's fresh-owner snapshot source, read (never a
     // SQLite call) by `freshOwnerSnapshot`. Unset yields an empty snapshot.
@@ -272,6 +282,7 @@ private:
     EventForwarder      forwarder_;
     LiveEventForwarder  live_forwarder_;
     HandoffNoticeForwarder handoff_notice_;
+    NotificationForwarder  notification_forwarder_;
 
     std::atomic<protocol::HostState>       state_{protocol::HostState::Serving};
     std::optional<SessionId>               active_session_;

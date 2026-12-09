@@ -35,6 +35,7 @@ add_executable(ymh_file_store_tests
     permission_broker_roots_test.cpp
     notify_test.cpp
     watch_test.cpp
+    watch_notification_delivery_test.cpp
     command_registry_test.cpp
     dashboard_test.cpp
     composer_text_test.cpp
