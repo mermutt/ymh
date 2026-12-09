@@ -88,6 +88,30 @@ private:
     std::optional<std::string> previous_;
 };
 
+class ScopedHostKey {
+public:
+    explicit ScopedHostKey(std::string value) {
+        if (const char* previous = std::getenv("YMH_HOST_KEY"); previous != nullptr) {
+            previous_ = previous;
+        }
+        ::setenv("YMH_HOST_KEY", value.c_str(), 1);
+    }
+
+    ~ScopedHostKey() {
+        if (previous_.has_value()) {
+            ::setenv("YMH_HOST_KEY", previous_->c_str(), 1);
+        } else {
+            ::unsetenv("YMH_HOST_KEY");
+        }
+    }
+
+    ScopedHostKey(const ScopedHostKey&)            = delete;
+    ScopedHostKey& operator=(const ScopedHostKey&) = delete;
+
+private:
+    std::optional<std::string> previous_;
+};
+
 struct RuntimeFixture {
     ymh_test::TempWorkspace workspace;
     fs::path                config_dir;
@@ -158,7 +182,7 @@ TEST(WorkspaceRuntimeReload, ReportsOnlyDedicatedWatchMonitorsAsInternal) {
     in_session.every   = std::chrono::seconds{60};
     in_session.prompt  = "check";
     {
-        std::ofstream stream{fixture.workspace.root / ".ymh" / "watches.json",
+        std::ofstream stream{workspace_watch_state_path(fixture.workspace.root),
                              std::ios::binary | std::ios::trunc};
         ASSERT_TRUE(stream.good());
         stream << serialize_watch_state({dedicated, in_session});
@@ -191,7 +215,7 @@ TEST(WorkspaceRuntimeReload, WatchResumeAcquiresTheSessionLease) {
     watch.every   = std::chrono::seconds{60};
     watch.prompt  = "check";
     {
-        std::ofstream stream{fixture.workspace.root / ".ymh" / "watches.json",
+        std::ofstream stream{workspace_watch_state_path(fixture.workspace.root),
                              std::ios::binary | std::ios::trunc};
         ASSERT_TRUE(stream.good());
         stream << serialize_watch_state({watch});
@@ -261,6 +285,48 @@ TEST(WorkspaceRuntimeReload, HomeRootUsesTheGlobalStoreInsideIt) {
     EXPECT_TRUE(fs::is_regular_file(project_pointer_path(home)));
     // `$HOME/.ymh` is the global store, never the legacy per-workspace store.
     EXPECT_FALSE(fs::exists(home / ".ymh" / "sessions" / session.value));
+}
+
+TEST(WorkspaceRuntimeReload, SharedHomeSupportsTwoHosts) {
+    RuntimeFixture fixture;
+    const fs::path shared = fixture.workspace.root / "shared-home";
+    fs::create_directories(shared);
+    ScopedHome scoped_home(shared);
+
+    ProjectRecord host_a_project;
+    ProjectRecord host_b_project;
+    SessionId     host_a_session;
+    SessionId     host_b_session;
+    {
+        ScopedHostKey host_a("host-a");
+        std::unique_ptr<WorkspaceRuntime> runtime = fixture.create_at(shared, true);
+        ASSERT_NE(runtime, nullptr);
+        SessionOptions options;
+        options.cwd   = shared;
+        options.model = "fake-model";
+        options.title = "host a";
+        host_a_session = runtime->sessions().createSession(options);
+        host_a_project = resolve_project(shared, "shared");
+        EXPECT_TRUE(fs::is_regular_file(workspace_lock_path(shared)));
+
+        {
+            ScopedHostKey host_b("host-b");
+            std::unique_ptr<WorkspaceRuntime> other = fixture.create_at(shared, true);
+            ASSERT_NE(other, nullptr);
+            options.title = "host b";
+            host_b_session = other->sessions().createSession(options);
+            host_b_project = resolve_project(shared, "shared");
+            EXPECT_TRUE(fs::is_regular_file(workspace_lock_path(shared)));
+        }
+    }
+
+    EXPECT_NE(host_a_project.id.value, host_b_project.id.value);
+    EXPECT_EQ(host_a_project.host, "host-a");
+    EXPECT_EQ(host_b_project.host, "host-b");
+    EXPECT_TRUE(fs::is_regular_file(project_sessions_root(host_a_project.id) /
+                                    host_a_session.value / "events.jsonl"));
+    EXPECT_TRUE(fs::is_regular_file(project_sessions_root(host_b_project.id) /
+                                    host_b_session.value / "events.jsonl"));
 }
 
 TEST(WorkspaceRuntimeReload, InvalidEditKeepsTheLastGoodPolicy) {

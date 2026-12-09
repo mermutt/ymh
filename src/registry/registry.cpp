@@ -85,7 +85,7 @@ PersistenceConfig store_config(const ProjectRecord& project) {
     PersistenceConfig config;
     config.workspace_root = project.root;
     config.db_path        = project_dir(project.id) / "sessions.db";
-    config.lock_path      = project.root / ".ymh" / "daemon.lock";
+    config.lock_path      = workspace_lock_path(project.root);
     config.store_lock_path = project_store_lock_path(project.id);
     config.boot_id        = BootId{"registry-read"};
     return config;

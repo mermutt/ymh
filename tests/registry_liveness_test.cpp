@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include <fcntl.h>
@@ -19,7 +20,9 @@
 #include "test_support.hpp"
 
 #include "ymh/host/runtime_paths.hpp"
+#include "ymh/registry/liveness.hpp"
 #include "ymh/registry/registry.hpp"
+#include "ymh/session/project_store.hpp"
 
 namespace {
 
@@ -56,11 +59,53 @@ protected:
     std::string   previous_home_;
 };
 
+class ScopedHostKey {
+public:
+    explicit ScopedHostKey(std::string value) {
+        if (const char* previous = std::getenv("YMH_HOST_KEY"); previous != nullptr) {
+            previous_ = previous;
+        }
+        ::setenv("YMH_HOST_KEY", value.c_str(), 1);
+    }
+    ~ScopedHostKey() {
+        if (previous_.has_value()) {
+            ::setenv("YMH_HOST_KEY", previous_->c_str(), 1);
+        } else {
+            ::unsetenv("YMH_HOST_KEY");
+        }
+    }
+    ScopedHostKey(const ScopedHostKey&)            = delete;
+    ScopedHostKey& operator=(const ScopedHostKey&) = delete;
+
+private:
+    std::optional<std::string> previous_;
+};
+
 TEST_F(RegistryTest, NoSqliteRegistryIsCreated) {
     auto registry = WorkspaceRegistry::open(config());
     EXPECT_TRUE(registry->isInitialized());
     EXPECT_FALSE(std::filesystem::exists(config().db_path));
     EXPECT_FALSE(std::filesystem::exists(config().lock_path));
+}
+
+TEST_F(RegistryTest, HostQualifiedDaemonLocksAreIndependent) {
+    std::filesystem::create_directories(workspace_.root / ".ymh");
+
+    ScopedHostKey host_a("host-a");
+    const std::filesystem::path lock_a = ymh::workspace_lock_path(workspace_.root);
+    const int lock_fd = ::open(lock_a.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    ASSERT_GE(lock_fd, 0);
+    ASSERT_EQ(::flock(lock_fd, LOCK_EX | LOCK_NB), 0);
+    EXPECT_TRUE(ymh::probeWorkspaceLock(workspace_.root, false).held);
+
+    {
+        ScopedHostKey host_b("host-b");
+        EXPECT_FALSE(ymh::probeWorkspaceLock(workspace_.root, false).held);
+    }
+
+    EXPECT_TRUE(ymh::probeWorkspaceLock(workspace_.root, false).held);
+    ASSERT_EQ(::flock(lock_fd, LOCK_UN), 0);
+    ::close(lock_fd);
 }
 
 TEST_F(RegistryTest, SocketAndDaemonLockDriveLiveness) {

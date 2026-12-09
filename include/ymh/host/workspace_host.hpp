@@ -106,7 +106,7 @@ struct HostConfig {
     WorkspaceId           workspace;       // UUIDv4, never the path
     std::filesystem::path workspace_root;  // canonical realpath; chdir target
     std::filesystem::path socket_path;     // default: local host runtime path
-    std::filesystem::path log_sink;        // v1 default <root>/.ymh/host.log
+    std::filesystem::path log_sink;        // v1 default <root>/.ymh/host.<host>.log
     // The global config the daemon must load (21-D15). Additive and defaulted:
     // empty keeps the daemon's own `default_global_config_path()` resolution.
     // May be relative; both sides resolve it before any `chdir`.

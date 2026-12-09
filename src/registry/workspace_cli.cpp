@@ -217,8 +217,16 @@ int run_workspace_log(const std::vector<std::string>& args, std::size_t lines,
         return 2;
     }
 
-    const std::filesystem::path log = root / ".ymh" / "host.log";
-    std::ifstream               input{log, std::ios::binary};
+    std::filesystem::path log = workspace_log_path(root);
+    std::error_code       log_error;
+    if (!std::filesystem::is_regular_file(log, log_error)) {
+        // Pre-host-key daemons wrote the shared log name.
+        const std::filesystem::path legacy = root / ".ymh" / "host.log";
+        if (std::filesystem::is_regular_file(legacy, log_error)) {
+            log = legacy;
+        }
+    }
+    std::ifstream input{log, std::ios::binary};
     if (!input) {
         err << "ymh: host log not found: " << log << '\n';
         return 1;

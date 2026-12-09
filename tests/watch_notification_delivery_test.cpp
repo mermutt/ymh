@@ -135,7 +135,8 @@ void write_file(const fs::path& path, const std::string& body) {
 
 std::string diagnostic(const fs::path& root, const fs::path& stderr_path) {
     std::ostringstream text;
-    text << "\n--- host.log ---\n" << read_file(root / ".ymh" / "host.log")
+    text << "\n--- host.log ---\n" << read_file(ymh::workspace_log_path(root))
+         << "\n--- legacy host.log ---\n" << read_file(root / ".ymh" / "host.log")
          << "\n--- daemon stderr ---\n" << read_file(stderr_path);
     return text.str();
 }
@@ -221,7 +222,7 @@ TEST(WatchNotificationDelivery, SpoolsAttentionUntilTheTuiAttaches) {
         watch.every   = std::chrono::minutes{2};
         watch.prompt  = "check mchat";
         watch.label   = "mchat";
-        write_file(workspace.root / ".ymh" / "watches.json",
+        write_file(ymh::workspace_watch_state_path(workspace.root),
                    ymh::serialize_watch_state({watch}));
     }
 

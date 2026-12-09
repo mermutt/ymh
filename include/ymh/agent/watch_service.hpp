@@ -5,7 +5,9 @@
 // the session where the user asked for the watch stays clean. The monitor only
 // fires when its agent is Idle and has no queued work; a busy or waiting
 // session skips that tick rather than stacking turns. Registrations persist
-// under <workspace>/.ymh/watches.json and survive a daemon restart.
+// under <workspace>/.ymh/watches.<host>.json and survive a daemon restart.
+// The host qualifier keeps two servers sharing an NFS home from duplicating
+// each other's watches.
 //
 // A schema-1 registration (no parent) was an in-session watch; the daemon
 // migrates it to a monitor on startup when it can reopen the registering

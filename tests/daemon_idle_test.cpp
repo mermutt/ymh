@@ -26,6 +26,7 @@
 #include "test_support.hpp"
 
 #include "ymh/host/runtime_paths.hpp"
+#include "ymh/session/project_store.hpp"
 
 namespace {
 
@@ -91,7 +92,149 @@ fs::path daemon_binary() {
     return self.parent_path().parent_path() / "ymh";
 }
 
+class ScopedEnv {
+public:
+    ScopedEnv() = default;
+    ~ScopedEnv() {
+        for (const Entry& entry : entries_) {
+            if (entry.value.has_value()) {
+                ::setenv(entry.name.c_str(), entry.value->c_str(), 1);
+            } else {
+                ::unsetenv(entry.name.c_str());
+            }
+        }
+    }
+
+    ScopedEnv(const ScopedEnv&)            = delete;
+    ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+    void set(const char* name, const fs::path& value) {
+        if (const char* previous = std::getenv(name); previous != nullptr) {
+            entries_.push_back(Entry{name, std::string{previous}});
+        } else {
+            entries_.push_back(Entry{name, std::nullopt});
+        }
+        ::setenv(name, value.c_str(), 1);
+    }
+
+private:
+    struct Entry {
+        std::string                name;
+        std::optional<std::string> value;
+    };
+    std::vector<Entry> entries_;
+};
+
+struct RemoveAll {
+    fs::path path;
+    ~RemoveAll() {
+        std::error_code error;
+        fs::remove_all(path, error);
+    }
+};
+
+std::string read_text(const fs::path& path) {
+    std::ifstream input{path, std::ios::binary};
+    if (!input) {
+        return {};
+    }
+    return {std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+}
+
 } // namespace
+
+TEST(DaemonIdle, SharedHomeStartsOneDaemonPerHost) {
+    const fs::path binary = daemon_binary();
+    if (!fs::is_regular_file(binary)) {
+        GTEST_SKIP() << "daemon binary not built: " << binary;
+    }
+
+    ymh_test::TempWorkspace scratch;
+    const fs::path          home   = scratch.root / "home";
+    const fs::path          state  = scratch.root / "state";
+    const fs::path          xdg    = scratch.root / "xdg";
+    const fs::path          config = scratch.root / "config.jsonc";
+    const fs::path          script = scratch.root / "script.json";
+    const fs::path          runtime =
+        fs::path{"/tmp"} / ("ymh-mh-" + std::to_string(static_cast<long long>(::getpid())));
+    fs::create_directories(home);
+    fs::create_directories(state);
+    fs::create_directories(xdg);
+    fs::create_directories(runtime);
+    {
+        std::ofstream out{script};
+        out << R"([{"text":"ok","finish":"stop"}])";
+    }
+    {
+        std::ofstream out{config};
+        out << R"({
+  "llm": { "provider": "fake", "model": "fake-model", "api_key": "test" },
+  "permissions": { "default": "allow", "read": "allow", "write": "allow", "shell": "allow" },
+  "logging": { "level": "warning" }
+})";
+    }
+    fs::permissions(config, fs::perms::owner_read | fs::perms::owner_write,
+                    fs::perm_options::replace);
+
+    ScopedEnv env;
+    env.set("HOME", home);
+    env.set("XDG_STATE_HOME", state);
+    env.set("XDG_CONFIG_HOME", xdg);
+    env.set("YMH_RUNTIME_DIR", runtime);
+    env.set("YMH_FAKE_LLM_SCRIPT", script);
+    env.set("YMH_HOST_KEY", fs::path{"host-a"});
+    const ymh::ProjectRecord host_a = ymh::resolve_project(home, "home");
+    env.set("YMH_HOST_KEY", fs::path{"host-b"});
+    const ymh::ProjectRecord host_b = ymh::resolve_project(home, "home");
+    ASSERT_NE(host_a.id.value, host_b.id.value);
+
+    const fs::path socket_a = ymh::local_host_socket_path(host_a.id.value);
+    const fs::path socket_b = ymh::local_host_socket_path(host_b.id.value);
+    const fs::path err_a    = scratch.root / "daemon-a.err";
+    const fs::path err_b    = scratch.root / "daemon-b.err";
+    std::error_code remove_error;
+    fs::remove(socket_a, remove_error);
+    fs::remove(socket_b, remove_error);
+
+    RemoveAll runtime_cleanup{runtime};
+    ChildProcess daemon_a;
+    ChildProcess daemon_b;
+
+    const auto start = [&](ChildProcess& child, const ymh::ProjectRecord& project,
+                           const char* host_key, const fs::path& error_path) {
+        child.pid = ::fork();
+        if (child.pid == 0) {
+            ::setenv("YMH_HOST_KEY", host_key, 1);
+            const int err = ::open(error_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (err >= 0) {
+                (void)::dup2(err, STDOUT_FILENO);
+                (void)::dup2(err, STDERR_FILENO);
+                ::close(err);
+            }
+            ::execl(binary.c_str(), binary.c_str(), "--host", "--workspace",
+                    project.id.value.c_str(), "--root", home.c_str(), "--config",
+                    config.c_str(), nullptr);
+            ::_exit(127);
+        }
+        ASSERT_GT(child.pid, 0);
+    };
+    start(daemon_a, host_a, "host-a", err_a);
+    start(daemon_b, host_b, "host-b", err_b);
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{8};
+    while ((!fs::exists(socket_a) || !fs::exists(socket_b)) &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    }
+    EXPECT_TRUE(fs::exists(socket_a))
+        << "host A daemon did not bind " << socket_a << "\n" << read_text(err_a);
+    EXPECT_TRUE(fs::exists(socket_b))
+        << "host B daemon did not bind " << socket_b << "\n" << read_text(err_b);
+    EXPECT_NE(fs::read_symlink("/proc/" + std::to_string(daemon_a.pid) + "/exe", remove_error),
+              fs::path{});
+    EXPECT_NE(fs::read_symlink("/proc/" + std::to_string(daemon_b.pid) + "/exe", remove_error),
+              fs::path{});
+}
 
 TEST(DaemonIdle, NoSupervisorCpuStaysLow) {
     const fs::path binary = daemon_binary();

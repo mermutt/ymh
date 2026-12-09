@@ -816,7 +816,7 @@ HostExitCode WorkspaceHost::Impl::startup() {
         }
     }
     if (config_.log_sink.empty()) {
-        config_.log_sink = canonical_root_ / ".ymh" / "host.log";
+        config_.log_sink = workspace_log_path(canonical_root_);
     }
 
     struct sockaddr_un probe_address {};
@@ -1675,7 +1675,7 @@ HostConfig HostLifecycle::configFor(const WorkspaceRecord& record) const {
     config.workspace      = record.id;
     config.workspace_root = record.canonicalPath;
     config.socket_path    = local_host_socket_path(record.id.value);
-    config.log_sink       = record.canonicalPath / ".ymh" / "host.log";
+    config.log_sink       = workspace_log_path(record.canonicalPath);
     std::error_code path_error;
     const std::filesystem::path global =
         config_path_.empty() ? default_global_config_path() : config_path_;
@@ -1684,7 +1684,7 @@ HostConfig HostLifecycle::configFor(const WorkspaceRecord& record) const {
     config.config_digest  = config_digest(record);
     config.registry       = default_registry_config();
     config.persistence.db_path   = record.canonicalPath / ".ymh" / "sessions.db";
-    config.persistence.lock_path = record.canonicalPath / ".ymh" / "daemon.lock";
+    config.persistence.lock_path = workspace_lock_path(record.canonicalPath);
     config.require_owner         = true;
     config.watchdog_disabled     = false;
     // 87-D1/87-I3: the claim being replaced (captured pre-reap by `ensureRunning`,
@@ -1886,8 +1886,7 @@ AttachResult HostLifecycle::ensureRunning(WorkspaceId workspace, AttachIdentity 
         return identity_note(spawnAndAttach(*record, identity, budget, deadline, digest));
     }
     LiveProbe probe = probeLive(*record, identity, budget, deadline, digest);
-    const std::string lock_path =
-        (record->canonicalPath / ".ymh" / "daemon.lock").string();
+    const std::string lock_path = workspace_lock_path(record->canonicalPath).string();
     switch (probe.outcome) {
         case LiveProbeOutcome::Attached: {
             const protocol::HelloResult& hello = probe.connection->hello();

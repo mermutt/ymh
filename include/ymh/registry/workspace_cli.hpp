@@ -33,7 +33,8 @@ int run_workspace_command(const std::vector<std::string>& args,
                           std::ostream& err);
 
 // `ymh daemon log [<target>] [--lines N]`: print the tail of the
-// workspace's daemon log (`<root>/.ymh/host.log`) through the trusted CLI.
+// workspace's daemon log (`<root>/.ymh/host.<host>.log`, with a legacy
+// `host.log` fallback) through the trusted CLI.
 // The shell guard keeps `<root>/.ymh` closed to commands; this is the
 // sanctioned read path for crash/spin diagnosis. `<target>` may be a path, a
 // workspace ID, a display title, or an unambiguous prefix (default: cwd).

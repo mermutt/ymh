@@ -2805,8 +2805,18 @@ private:
             if (!row.has_value()) {
                 return false;
             }
-            std::ifstream input{row->canonicalPath / ".ymh" / "watches.json",
-                                std::ios::binary};
+            std::filesystem::path watch_state =
+                workspace_watch_state_path(row->canonicalPath);
+            std::error_code watch_error;
+            if (!std::filesystem::exists(watch_state, watch_error)) {
+                // Pre-host-key workspaces kept one shared file.
+                const std::filesystem::path legacy =
+                    row->canonicalPath / ".ymh" / "watches.json";
+                if (std::filesystem::is_regular_file(legacy, watch_error)) {
+                    watch_state = legacy;
+                }
+            }
+            std::ifstream input{watch_state, std::ios::binary};
             if (!input) {
                 return false;
             }

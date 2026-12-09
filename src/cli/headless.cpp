@@ -33,6 +33,7 @@
 #include "ymh/permission/permission_broker.hpp"
 #include "ymh/session/events.hpp"
 #include "ymh/session/session_manager.hpp"
+#include "ymh/session/project_store.hpp"
 #include "ymh/session/session_persistence.hpp"
 
 namespace ymh {
@@ -176,7 +177,7 @@ HeadlessResult run_headless(const HeadlessOptions& options) {
             err << "ymh: cannot open session store: " << runtime_error.detail << '\n';
         } else if (runtime_error.code == WorkspaceRuntimeErrorCode::WorkspaceBusy) {
             err << "ymh: workspace is busy: another ymh process holds "
-                << (root / ".ymh" / "daemon.lock")
+                << workspace_lock_path(root)
                 << "; stop the running daemon or choose a different workspace\n";
         } else if (runtime_error.code == WorkspaceRuntimeErrorCode::ProviderSetupFailed) {
             err << "ymh: provider setup failed: " << runtime_error.detail << '\n';

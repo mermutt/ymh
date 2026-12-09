@@ -615,10 +615,27 @@ public:
                 return std::nullopt;
             }
         };
+        const std::filesystem::path watch_state = workspace_watch_state_path(root_);
+        {
+            // Pre-host-key workspaces kept one shared watch file. Give each
+            // host its own copy so a multi-server NFS home does not overwrite
+            // the other server's registrations. An inert copy on a host with a
+            // fresh project is harmless: its monitor session ids are unknown
+            // there and lookups simply miss.
+            std::error_code watch_error;
+            if (!std::filesystem::exists(watch_state, watch_error)) {
+                const std::filesystem::path legacy = root_ / ".ymh" / "watches.json";
+                if (std::filesystem::is_regular_file(legacy, watch_error)) {
+                    std::filesystem::copy_file(legacy, watch_state,
+                                               std::filesystem::copy_options::none,
+                                               watch_error);
+                }
+            }
+        }
         watch_service_ = std::make_unique<WatchService>(
             [this](const SessionId& session) { return agents_->findShared(session); },
-            std::move(create_watch), std::move(resume_watch),
-            root_ / ".ymh" / "watches.json", category_logger(LogCategory::Agent));
+            std::move(create_watch), std::move(resume_watch), watch_state,
+            category_logger(LogCategory::Agent));
         registrations_.push_back(tools_.add(make_watch_tool(*watch_service_)));
 
         job_wakeup_ = std::make_unique<JobWakeupPolicy>(job_registry_, bus_,
@@ -881,9 +898,14 @@ WorkspaceRuntime::create(WorkspaceRuntimeOptions options) {
         } else {
             persistence_config.db_path = options.root / ".ymh" / "sessions.db";
         }
-        // The project lock remains the daemon liveness lock and the
-        // one-daemon-per-directory authority.
-        persistence_config.lock_path = options.root / ".ymh" / "daemon.lock";
+        // The project lock is the per-host daemon liveness lock. A shared/NFS
+        // home can be opened by several servers; the host-qualified path keeps
+        // their daemons independent. A legacy single-file store stays
+        // single-daemon because it has no host-scoped directory.
+        persistence_config.lock_path =
+            (options.use_global_session_store || options.project_id.has_value())
+                ? workspace_lock_path(options.root)
+                : options.root / ".ymh" / "daemon.lock";
         try {
             std::unique_ptr<SessionPersistence> opened =
                 SessionPersistence::open(persistence_config);

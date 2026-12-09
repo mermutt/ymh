@@ -59,6 +59,7 @@
 #include "ymh/registry/liveness.hpp"
 #include "ymh/registry/registry.hpp"
 #include "ymh/session/events.hpp"
+#include "ymh/session/project_store.hpp"
 #include "ymh/transport/host_connection.hpp"
 #include "ymh/ui/session_catalog.hpp"
 #include "ymh/ui/supervisor.hpp"
@@ -455,10 +456,10 @@ int run_host_command(const std::vector<std::string>& args, std::ostream& out, st
         err << "ymh --host: cannot resolve socket path: " << socket_error.what() << '\n';
         return 2;
     }
-    host_config.log_sink       = canonical / ".ymh" / "host.log";
+    host_config.log_sink       = workspace_log_path(canonical);
     host_config.registry       = default_registry_config();
     host_config.persistence.db_path   = canonical / ".ymh" / "sessions.db";
-    host_config.persistence.lock_path = canonical / ".ymh" / "daemon.lock";
+    host_config.persistence.lock_path = workspace_lock_path(canonical);
     host_config.config                = std::move(config);
     host_config.config_digest         = config_digest;
     {

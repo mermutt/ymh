@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 
 #include "test_support.hpp"
@@ -34,6 +35,28 @@ protected:
             ::setenv("HOME", previous_home_.c_str(), 1);
         }
     }
+
+    class ScopedHostKey {
+    public:
+        explicit ScopedHostKey(std::string value) {
+            if (const char* previous = std::getenv("YMH_HOST_KEY"); previous != nullptr) {
+                previous_ = previous;
+            }
+            ::setenv("YMH_HOST_KEY", value.c_str(), 1);
+        }
+        ~ScopedHostKey() {
+            if (previous_.has_value()) {
+                ::setenv("YMH_HOST_KEY", previous_->c_str(), 1);
+            } else {
+                ::unsetenv("YMH_HOST_KEY");
+            }
+        }
+        ScopedHostKey(const ScopedHostKey&)            = delete;
+        ScopedHostKey& operator=(const ScopedHostKey&) = delete;
+
+    private:
+        std::optional<std::string> previous_;
+    };
 
     ymh_test::TempWorkspace workspace_;
     std::string            previous_home_;
@@ -87,6 +110,52 @@ TEST_F(ProjectStoreTest, MovedRootUsesThePointerAndUpdatesMetadata) {
     const std::optional<ProjectRecord> loaded = load_project(project.id);
     ASSERT_TRUE(loaded.has_value());
     EXPECT_EQ(loaded->root, fs::canonical(new_root));
+}
+
+TEST_F(ProjectStoreTest, HostsGetDistinctProjectsForOneSharedRoot) {
+    const fs::path root = workspace_.root / "project";
+    fs::create_directories(root);
+
+    ProjectRecord host_a_project;
+    {
+        ScopedHostKey host_a("host-a");
+        host_a_project = resolve_project(root, "shared");
+        EXPECT_EQ(host_a_project.host, "host-a");
+        EXPECT_TRUE(fs::is_regular_file(project_pointer_path(root)));
+        EXPECT_NE(project_pointer_path(root).filename().string().find("host-a"),
+                  std::string::npos);
+        ASSERT_TRUE(find_project_by_root(root).has_value());
+        EXPECT_EQ(find_project_by_root(root)->id.value, host_a_project.id.value);
+    }
+
+    ProjectRecord host_b_project;
+    {
+        ScopedHostKey host_b("host-b");
+        host_b_project = resolve_project(root, "shared");
+        EXPECT_EQ(host_b_project.host, "host-b");
+        EXPECT_NE(host_b_project.id.value, host_a_project.id.value);
+        EXPECT_TRUE(fs::is_regular_file(project_pointer_path(root)));
+        EXPECT_NE(project_pointer_path(root).filename().string().find("host-b"),
+                  std::string::npos);
+
+        // Each host sees only its own project for the shared root.
+        const std::optional<ProjectRecord> found = find_project_by_root(root);
+        ASSERT_TRUE(found.has_value());
+        EXPECT_EQ(found->id.value, host_b_project.id.value);
+        const std::vector<ProjectRecord> projects = list_projects();
+        ASSERT_EQ(projects.size(), 1U);
+        EXPECT_EQ(projects.front().id.value, host_b_project.id.value);
+    }
+
+    {
+        ScopedHostKey host_a("host-a");
+        const std::optional<ProjectRecord> found = find_project_by_root(root);
+        ASSERT_TRUE(found.has_value());
+        EXPECT_EQ(found->id.value, host_a_project.id.value);
+        const std::vector<ProjectRecord> projects = list_projects();
+        ASSERT_EQ(projects.size(), 1U);
+        EXPECT_EQ(projects.front().id.value, host_a_project.id.value);
+    }
 }
 
 TEST_F(ProjectStoreTest, AllowsHomeAndRefusesTheGlobalStore) {

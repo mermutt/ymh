@@ -5,11 +5,13 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <random>
 #include <stdexcept>
+#include <string>
 #include <system_error>
 
 #include <fcntl.h>
@@ -135,13 +137,20 @@ std::filesystem::path home_root() {
 }
 
 void write_project_record(const ProjectRecord& project) {
-    const Json body{{"schema", std::string{kProjectSchema}},
-                    {"id", project.id.value},
-                    {"root", project.root.string()},
-                    {"title", project.title},
-                    {"created_at", project.createdAt},
-                    {"updated_at", project.updatedAt}};
+    Json body{{"schema", std::string{kProjectSchema}},
+              {"id", project.id.value},
+              {"root", project.root.string()},
+              {"title", project.title},
+              {"created_at", project.createdAt},
+              {"updated_at", project.updatedAt}};
+    if (!project.host.empty()) {
+        body["host"] = project.host;
+    }
     atomic_write(project_metadata_path(project.id), body.dump(2) + "\n");
+}
+
+std::filesystem::path legacy_project_pointer_path(const std::filesystem::path& root) {
+    return root / ".ymh" / "project";
 }
 
 void write_pointer(const std::filesystem::path& root, const ProjectId& id) {
@@ -149,8 +158,8 @@ void write_pointer(const std::filesystem::path& root, const ProjectId& id) {
     atomic_write(project_pointer_path(root), body.dump(2) + "\n");
 }
 
-std::optional<ProjectId> read_pointer(const std::filesystem::path& root) {
-    const std::optional<Json> document = read_json(project_pointer_path(root));
+std::optional<ProjectId> read_pointer_file(const std::filesystem::path& path) {
+    const std::optional<Json> document = read_json(path);
     if (!document.has_value() || !document->is_object()) {
         return std::nullopt;
     }
@@ -162,6 +171,16 @@ std::optional<ProjectId> read_pointer(const std::filesystem::path& root) {
         return std::nullopt;
     }
     return ProjectId{id};
+}
+
+std::optional<ProjectId> read_pointer(const std::filesystem::path& root) {
+    if (const std::optional<ProjectId> own = read_pointer_file(project_pointer_path(root));
+        own.has_value()) {
+        return own;
+    }
+    // Pre-host-key workspaces have one shared pointer. It is a fallback only:
+    // `resolve_project` ignores a project already claimed by another host.
+    return read_pointer_file(legacy_project_pointer_path(root));
 }
 
 class ScopedFd {
@@ -217,7 +236,67 @@ std::filesystem::path project_store_lock_path(const ProjectId& id) {
 }
 
 std::filesystem::path project_pointer_path(const std::filesystem::path& root) {
-    return root / ".ymh" / "project";
+    return root / ".ymh" / ("project." + host_key());
+}
+
+std::string host_key() {
+    if (const char* override_value = std::getenv("YMH_HOST_KEY");
+        override_value != nullptr && *override_value != '\0') {
+        const std::string value = override_value;
+        if (value != "." && value != ".." && value.find('/') == std::string::npos &&
+            value.find('\\') == std::string::npos) {
+            return value;
+        }
+    }
+
+    static const std::string computed = [] {
+        std::string seed;
+        for (const char* candidate : {"/etc/machine-id", "/var/lib/dbus/machine-id"}) {
+            std::ifstream input{candidate, std::ios::binary};
+            if (!input) {
+                continue;
+            }
+            std::string machine_id;
+            std::getline(input, machine_id);
+            while (!machine_id.empty() &&
+                   (machine_id.back() == '\r' || machine_id.back() == '\n')) {
+                machine_id.pop_back();
+            }
+            if (!machine_id.empty()) {
+                seed = machine_id;
+                break;
+            }
+        }
+        char hostname[256]{};
+        if (::gethostname(hostname, sizeof(hostname) - 1) == 0) {
+            if (!seed.empty()) {
+                seed.push_back('\n');
+            }
+            seed += hostname;
+        }
+        if (seed.empty()) {
+            seed = "ymh-host";
+        }
+        std::uint64_t hash = 1469598103934665603ULL;
+        for (const unsigned char byte : seed) {
+            hash ^= byte;
+            hash *= 1099511628211ULL;
+        }
+        return hex_u64(hash);
+    }();
+    return computed;
+}
+
+std::filesystem::path workspace_lock_path(const std::filesystem::path& root) {
+    return root / ".ymh" / ("daemon." + host_key() + ".lock");
+}
+
+std::filesystem::path workspace_log_path(const std::filesystem::path& root) {
+    return root / ".ymh" / ("host." + host_key() + ".log");
+}
+
+std::filesystem::path workspace_watch_state_path(const std::filesystem::path& root) {
+    return root / ".ymh" / ("watches." + host_key() + ".json");
 }
 
 SessionStorePaths locate_session_store(const std::filesystem::path& workspace) {
@@ -249,6 +328,7 @@ SessionStorePaths locate_session_store(const std::filesystem::path& workspace) {
     paths.db_path         = project_dir(project->id) / "sessions.db";
     paths.sessions_dir    = project_sessions_root(project->id);
     paths.store_lock_path = project_store_lock_path(project->id);
+    paths.lock_path       = workspace_lock_path(workspace);
     return paths;
 }
 
@@ -302,6 +382,7 @@ std::optional<ProjectRecord> load_project(const ProjectId& id) {
     project.id        = id;
     project.root      = root;
     project.title     = document->value("title", std::string{});
+    project.host      = document->value("host", std::string{});
     project.createdAt = document->value("created_at", std::int64_t{0});
     project.updatedAt = document->value("updated_at", std::int64_t{0});
     return project;
@@ -335,8 +416,8 @@ bool update_project_title(const ProjectId& id, std::string_view title) {
     }
 }
 
-std::vector<ProjectRecord> list_projects() {
-    migrate_legacy_registry_once();
+namespace {
+std::vector<ProjectRecord> list_all_projects() {
     std::vector<ProjectRecord> projects;
     std::error_code            error;
     const std::filesystem::directory_iterator end;
@@ -347,8 +428,8 @@ std::vector<ProjectRecord> list_projects() {
             continue;
         }
         const std::string id = iterator->path().filename().string();
-        const std::optional<ProjectRecord> project = load_project(ProjectId{id});
-        if (project.has_value()) {
+        if (const std::optional<ProjectRecord> project = load_project(ProjectId{id});
+            project.has_value()) {
             projects.push_back(*project);
         }
     }
@@ -359,13 +440,47 @@ std::vector<ProjectRecord> list_projects() {
     return projects;
 }
 
+std::optional<ProjectRecord> find_unclaimed_or_owned_project(
+    const std::filesystem::path& canonical, const std::string& host) {
+    std::optional<ProjectRecord> unclaimed;
+    for (const ProjectRecord& project : list_all_projects()) {
+        std::error_code error;
+        const std::filesystem::path candidate =
+            std::filesystem::weakly_canonical(project.root, error);
+        if (error || candidate != canonical) {
+            continue;
+        }
+        if (project.host == host) {
+            return project;
+        }
+        if (project.host.empty() && !unclaimed.has_value()) {
+            unclaimed = project;
+        }
+    }
+    return unclaimed;
+}
+} // namespace
+
+std::vector<ProjectRecord> list_projects() {
+    migrate_legacy_registry_once();
+    const std::string          host = host_key();
+    std::vector<ProjectRecord> projects;
+    for (ProjectRecord& project : list_all_projects()) {
+        if (project.host == host) {
+            projects.push_back(std::move(project));
+        }
+    }
+    return projects;
+}
+
 ProjectRecord resolve_project(const std::filesystem::path& root, std::string_view title) {
     migrate_legacy_registry_once();
     const std::filesystem::path canonical = canonical_existing(root);
+    const std::string           host      = host_key();
     // `$HOME` itself is a valid root: its `.ymh` directory is the global store,
-    // and the workspace-local names (`project`, `watches.json`, `skills/`, ...)
-    // do not collide with the global `projects/` tree. Roots *inside* the
-    // global store remain refused below.
+    // and the workspace-local names (`project.<host>`, `watches.<host>.json`,
+    // `skills/`, ...) do not collide with the global `projects/` tree. Roots
+    // *inside* the global store remain refused below.
     const std::filesystem::path global_root = global_project_root();
     const std::string           global_text = global_root.generic_string();
     const std::string           root_text   = canonical.generic_string();
@@ -389,14 +504,31 @@ ProjectRecord resolve_project(const std::filesystem::path& root, std::string_vie
     if (const std::optional<ProjectId> pointer = read_pointer(canonical);
         pointer.has_value()) {
         project = load_project(*pointer);
-        if (project.has_value() && project->root != canonical) {
-            project->root      = canonical;
-            project->updatedAt = now_ms();
-            write_project_record(*project);
+        if (project.has_value() && project->host != host && !project->host.empty()) {
+            // The shared legacy pointer names another host's project.
+            project.reset();
         }
     }
     if (!project.has_value()) {
-        project = find_project_by_root(canonical);
+        project = find_unclaimed_or_owned_project(canonical, host);
+    }
+    if (project.has_value()) {
+        bool dirty = false;
+        if (project->root != canonical) {
+            project->root      = canonical;
+            project->updatedAt = now_ms();
+            dirty              = true;
+        }
+        if (project->host.empty()) {
+            // One-time claim of a pre-host-key record by the first host that
+            // opens it. The index lock serializes concurrent claims.
+            project->host      = host;
+            project->updatedAt = now_ms();
+            dirty              = true;
+        }
+        if (dirty) {
+            write_project_record(*project);
+        }
     }
 
     if (!project.has_value()) {
@@ -404,6 +536,7 @@ ProjectRecord resolve_project(const std::filesystem::path& root, std::string_vie
         created.id        = make_project_id();
         created.root      = canonical;
         created.title     = title.empty() ? canonical.filename().string() : std::string{title};
+        created.host      = host;
         created.createdAt = now_ms();
         created.updatedAt = created.createdAt;
         ensure_private_directory(project_dir(created.id));
@@ -519,7 +652,7 @@ bool migrate_legacy_project_store(const ProjectRecord& project) {
         std::filesystem::is_directory(global_sessions, error) && !error;
 
     const int lock_fd =
-        ::open((project.root / ".ymh" / "daemon.lock").c_str(),
+        ::open(workspace_lock_path(project.root).c_str(),
                O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (lock_fd < 0) {
         return false;

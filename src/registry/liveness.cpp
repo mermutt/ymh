@@ -11,23 +11,14 @@
 
 #include <nlohmann/json.hpp>
 
+#include "ymh/session/project_store.hpp"
+
 namespace ymh {
+namespace {
 
-WorkspaceLockProbe probeWorkspaceLock(const std::filesystem::path& workspaceRoot) {
-    return probeWorkspaceLock(workspaceRoot, true);
-}
-
-WorkspaceLockProbe probeWorkspaceLock(const std::filesystem::path& workspaceRoot,
-                                      bool create_if_missing) {
+WorkspaceLockProbe probe_lock_path(const std::filesystem::path& lock_path,
+                                   bool                         create_if_missing) {
     WorkspaceLockProbe probe;
-    const std::filesystem::path daemon_lock = workspaceRoot / ".ymh" / "daemon.lock";
-    const std::filesystem::path legacy_lock = workspaceRoot / ".ymh" / "sessions.lock";
-    std::error_code             error;
-    std::filesystem::path       lock_path = daemon_lock;
-    if (!create_if_missing && !std::filesystem::exists(lock_path, error) &&
-        std::filesystem::exists(legacy_lock, error)) {
-        lock_path = legacy_lock;
-    }
     const int flags = create_if_missing ? (O_RDWR | O_CREAT | O_CLOEXEC) : (O_RDONLY | O_CLOEXEC);
     const int fd = ::open(lock_path.c_str(), flags, 0600);
     if (fd < 0) {
@@ -78,6 +69,43 @@ WorkspaceLockProbe probeWorkspaceLock(const std::filesystem::path& workspaceRoot
         }
     }
     ::close(fd);
+    return probe;
+}
+
+} // namespace
+
+WorkspaceLockProbe probeWorkspaceLock(const std::filesystem::path& workspaceRoot) {
+    return probeWorkspaceLock(workspaceRoot, true);
+}
+
+WorkspaceLockProbe probeWorkspaceLock(const std::filesystem::path& workspaceRoot,
+                                      bool create_if_missing) {
+    // One daemon per host per workspace. The lock is host-qualified so two
+    // servers with the same NFS home do not shadow each other.
+    const std::filesystem::path host_lock = workspace_lock_path(workspaceRoot);
+    WorkspaceLockProbe          probe     = probe_lock_path(host_lock, create_if_missing);
+    if (probe.held) {
+        return probe;
+    }
+
+    // Transitional: a pre-host-key daemon holds the shared `daemon.lock` (or
+    // older `sessions.lock`). Refuse until that daemon is stopped/upgraded; a
+    // free legacy lock is ignored.
+    std::error_code       error;
+    const std::filesystem::path daemon_lock = workspaceRoot / ".ymh" / "daemon.lock";
+    const std::filesystem::path legacy_lock = workspaceRoot / ".ymh" / "sessions.lock";
+    std::filesystem::path       fallback;
+    if (std::filesystem::exists(daemon_lock, error) && !error) {
+        fallback = daemon_lock;
+    } else if (std::filesystem::exists(legacy_lock, error) && !error) {
+        fallback = legacy_lock;
+    }
+    if (!fallback.empty()) {
+        const WorkspaceLockProbe legacy = probe_lock_path(fallback, false);
+        if (legacy.held) {
+            return legacy;
+        }
+    }
     return probe;
 }
 
