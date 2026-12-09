@@ -169,7 +169,13 @@ ContextMessage context_from_json(const nlohmann::json& value) {
     return context;
 }
 
-protocol::SessionSummary summary_for(const SessionHeader& header, const SessionOrderEntry& entry) {
+bool is_watch_monitor(const std::vector<SessionId>& monitors, const SessionId& id) {
+    return std::any_of(monitors.begin(), monitors.end(),
+                       [&id](const SessionId& monitor) { return monitor == id; });
+}
+
+protocol::SessionSummary summary_for(const SessionHeader& header, const SessionOrderEntry& entry,
+                                     bool internal = false) {
     protocol::SessionSummary summary;
     summary.id = header.id;
     summary.ordinal = entry.ordinal;
@@ -177,6 +183,7 @@ protocol::SessionSummary summary_for(const SessionHeader& header, const SessionO
     summary.title = header.title;
     summary.kind = std::string(session_kind_name(header.kind));
     summary.updated_at_ms = header.updatedAt;
+    summary.internal = internal || session_is_internal(header);
     return summary;
 }
 
@@ -577,6 +584,7 @@ std::vector<protocol::SessionSummary> HostRuntime::listSessions() {
         }
         const std::vector<SessionOrderEntry> ordered =
             registry_.listSessionsOrdered(identity_.workspace, refs);
+        const std::vector<SessionId> watch_monitors = runtime_.watch_monitor_sessions();
         std::vector<protocol::SessionSummary> summaries;
         summaries.reserve(ordered.size());
         for (const SessionOrderEntry& entry : ordered) {
@@ -584,7 +592,8 @@ std::vector<protocol::SessionSummary> HostRuntime::listSessions() {
             if (!header.has_value()) {
                 continue;
             }
-            protocol::SessionSummary summary = summary_for(*header, entry);
+            protocol::SessionSummary summary =
+                summary_for(*header, entry, is_watch_monitor(watch_monitors, header->id));
             // A session is OPEN iff the daemon holds a resident agent for it.
             // `session.list` still enumerates the whole store; the flag lets the
             // supervisor's Live switcher ignore stored-but-closed history.
@@ -611,7 +620,9 @@ protocol::SessionDetail HostRuntime::showSession(const SessionId& id) {
             entry.archived = record->archived;
         }
         protocol::SessionDetail detail;
-        detail.summary = summary_for(*header, entry);
+        detail.summary = summary_for(
+            *header, entry,
+            is_watch_monitor(runtime_.watch_monitor_sessions(), header->id));
         detail.header = nlohmann::json(*header);
         detail.event_count = runtime_.store().read(id, 0).size();
         return detail;

@@ -150,9 +150,16 @@ WorkspaceHistory read_workspace_history(const WorkspaceRecord& record, bool live
             // 23 §6.1/§6.2: the filter is applied here only when the caller (the
             // `/resume` catalog consumer) asks for it; the default keeps the
             // `--resume` resolver able to find a hidden unprompted id.
-            if (!include_unprompted && header.kind == SessionKind::Root &&
-                store->isUnprompted(header.id)) {
-                continue;
+            if (!include_unprompted) {
+                // Background monitors are daemon-owned: keep them out of the
+                // user picker, but the unfiltered resolver can still find one
+                // for an explicit `--resume <id>`.
+                if (session_is_internal(header)) {
+                    continue;
+                }
+                if (header.kind == SessionKind::Root && store->isUnprompted(header.id)) {
+                    continue;
+                }
             }
             history.sessions.push_back(to_entry(header));
         }

@@ -31,6 +31,34 @@ using ymh_test::user_payload;
 
 ymh::SessionId sid(const std::string& value) { return ymh::SessionId{value}; }
 
+TEST(SessionFileStore, InternalMetadataMarksBackgroundSessions) {
+    TempWorkspace workspace;
+    const auto    config = workspace.persistence();
+
+    const std::string internal = fresh_uuid();
+    const std::string user     = fresh_uuid();
+    SessionHeader     internal_header = root_header(workspace.root, internal);
+    internal_header.metadata = ymh::internal_session_metadata("watch");
+    {
+        auto store = SessionPersistence::open(config);
+        store->create(internal_header);
+        store->append(sid(internal),
+                      event_for(internal, EventType::UserMessage, user_payload("check")));
+        store->create(root_header(workspace.root, user));
+        store->append(sid(user), event_for(user, EventType::UserMessage, user_payload("hi")));
+    }
+
+    auto read_only = SessionPersistence::openReadOnly(config);
+    const std::optional<SessionHeader> internal_loaded = read_only->load(sid(internal));
+    ASSERT_TRUE(internal_loaded.has_value());
+    EXPECT_TRUE(ymh::session_is_internal(*internal_loaded));
+    EXPECT_EQ(internal_loaded->metadata, internal_header.metadata);
+
+    const std::optional<SessionHeader> user_loaded = read_only->load(sid(user));
+    ASSERT_TRUE(user_loaded.has_value());
+    EXPECT_FALSE(ymh::session_is_internal(*user_loaded));
+}
+
 TEST(SessionFileStore, CreateAppendLoadListAndRead) {
     TempWorkspace workspace;
     const auto    config = workspace.persistence();

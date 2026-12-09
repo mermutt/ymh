@@ -457,6 +457,10 @@ struct SessionSummary {
     // this flag is the explicit live/open signal the Live switcher consumes so it
     // never renders stored-but-closed history. Stored-only entries carry false.
     bool         live{false};
+    // A daemon-owned background session (for example a watch monitor). Internal
+    // sessions are never the launch auto-join target and the supervisor does not
+    // list them as user sessions; explicit resume by id still works.
+    bool         internal{false};
 };
 
 struct SessionDetail {

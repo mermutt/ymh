@@ -47,6 +47,10 @@ struct SessionOptions {
     std::optional<std::string>   profile_id;
     std::optional<std::string>   reasoning_effort;
     std::optional<std::uint32_t> max_tokens;
+    // Opaque header metadata; the daemon writes `internal_session_metadata`
+    // here for background monitors so the UI can keep them out of auto-attach
+    // and the user session pickers.
+    std::optional<std::string>   metadata;
 };
 
 class SessionManager {

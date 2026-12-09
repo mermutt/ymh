@@ -194,6 +194,10 @@ public:
     // True while a watch registration exists; the daemon owner watchdog keeps
     // the workspace alive for it.
     [[nodiscard]] bool has_watches() const;
+    // The dedicated monitor sessions of the persisted watch registrations.
+    // Older registrations predate the internal-session header marker, so the
+    // host treats these ids as internal too.
+    [[nodiscard]] std::vector<SessionId> watch_monitor_sessions() const;
     // 82-D11: the host-side durable-command registry `HostRuntime::invokeCommand`
     // resolves against. Reached only through this accessor.
     [[nodiscard]] CommandRegistry&      commands() noexcept;

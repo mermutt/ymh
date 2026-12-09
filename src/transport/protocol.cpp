@@ -715,7 +715,8 @@ void to_json(nlohmann::json& json, const SessionSummary& summary) {
                           {"title", summary.title},
                           {"kind", summary.kind},
                           {"updated_at_ms", summary.updated_at_ms},
-                          {"live", summary.live}};
+                          {"live", summary.live},
+                          {"internal", summary.internal}};
 }
 
 void from_json(const nlohmann::json& json, SessionSummary& summary) {
@@ -726,6 +727,7 @@ void from_json(const nlohmann::json& json, SessionSummary& summary) {
     summary.kind = json.at("kind").get<std::string>();
     summary.updated_at_ms = json.at("updated_at_ms").get<std::int64_t>();
     summary.live = json.value("live", false);
+    summary.internal = json.value("internal", false);
 }
 
 void to_json(nlohmann::json& json, const SessionDetail& detail) {

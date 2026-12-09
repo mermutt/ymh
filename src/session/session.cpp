@@ -323,6 +323,27 @@ std::optional<std::string> derive_auto_title(std::string_view prompt) {
     return collapsed;
 }
 
+std::string internal_session_metadata(std::string_view purpose) {
+    return nlohmann::json{{"internal", std::string{purpose}}}.dump();
+}
+
+bool session_is_internal(const SessionHeader& header) noexcept {
+    if (!header.metadata.has_value()) {
+        return false;
+    }
+    try {
+        const nlohmann::json bag = nlohmann::json::parse(*header.metadata);
+        if (!bag.is_object()) {
+            return false;
+        }
+        const auto marker = bag.find("internal");
+        return marker != bag.end() && marker->is_string() &&
+               !marker->get<std::string>().empty();
+    } catch (const nlohmann::json::exception&) {
+        return false;
+    }
+}
+
 void to_json(nlohmann::json& json, const SessionHeader& header) {
     json = nlohmann::json{
         {"id", header.id.value},

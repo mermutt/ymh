@@ -114,6 +114,34 @@ TEST(WorkspaceRuntimeReload, PermissionEditAppliesWithoutRestart) {
     EXPECT_FALSE(runtime->reload_permissions());
 }
 
+TEST(WorkspaceRuntimeReload, ReportsOnlyDedicatedWatchMonitorsAsInternal) {
+    RuntimeFixture fixture;
+
+    WatchSpec dedicated;
+    dedicated.parent  = SessionId{"11111111-1111-4111-8111-111111111111"};
+    dedicated.session = SessionId{"22222222-2222-4222-8222-222222222222"};
+    dedicated.every   = std::chrono::seconds{60};
+    dedicated.prompt  = "check";
+    WatchSpec in_session;
+    in_session.parent  = SessionId{"33333333-3333-4333-8333-333333333333"};
+    in_session.session = in_session.parent;
+    in_session.every   = std::chrono::seconds{60};
+    in_session.prompt  = "check";
+    {
+        std::ofstream stream{fixture.workspace.root / ".ymh" / "watches.json",
+                             std::ios::binary | std::ios::trunc};
+        ASSERT_TRUE(stream.good());
+        stream << serialize_watch_state({dedicated, in_session});
+        ASSERT_TRUE(stream.good());
+    }
+
+    std::unique_ptr<WorkspaceRuntime> runtime = fixture.create();
+    ASSERT_NE(runtime, nullptr);
+    const std::vector<SessionId> monitors = runtime->watch_monitor_sessions();
+    ASSERT_EQ(monitors.size(), 1U);
+    EXPECT_EQ(monitors.front(), dedicated.session);
+}
+
 TEST(WorkspaceRuntimeReload, WatchResumeAcquiresTheSessionLease) {
     RuntimeFixture fixture;
     SessionId      session;

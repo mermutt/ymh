@@ -3062,6 +3062,12 @@ private:
                         if (id.empty()) {
                             continue;
                         }
+                        // Watch monitors and other daemon-owned background
+                        // sessions are not user conversations: never auto-join
+                        // one on launch and never render it as a live cell.
+                        if (entry.value("internal", false)) {
+                            continue;
+                        }
                         // 58-E18: a resident child is neither auto-tracked nor
                         // given a cell; only entered children are tracked.
                         if (entry.value("kind", std::string{}) == "subagent") {

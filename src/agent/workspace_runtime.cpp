@@ -594,6 +594,10 @@ public:
                 options.permission_preset = header.permission_preset;
                 options.endpoint          = header.endpoint;
                 options.profile_id        = header.profile_id;
+                // A watch monitor is daemon-owned background work, not a user
+                // conversation: mark it so the supervisor never auto-attaches
+                // or lists it as a user session.
+                options.metadata = internal_session_metadata("watch");
                 const std::expected<AgentId, AgentError> created = agents_->create(options);
                 if (!created.has_value()) {
                     category_logger(LogCategory::Agent)
@@ -989,6 +993,21 @@ void                  WorkspaceRuntime::resume_watches() {
 }
 bool WorkspaceRuntime::has_watches() const {
     return impl_->watch_service_ != nullptr && impl_->watch_service_->has_watches();
+}
+
+std::vector<SessionId> WorkspaceRuntime::watch_monitor_sessions() const {
+    if (impl_->watch_service_ == nullptr) {
+        return {};
+    }
+    std::vector<SessionId> sessions;
+    for (const WatchSpec& spec : impl_->watch_service_->list()) {
+        // A schema-1 registration (`session == parent`) ran in the registering
+        // user session; only a dedicated monitor is internal.
+        if (spec.session != spec.parent) {
+            sessions.push_back(spec.session);
+        }
+    }
+    return sessions;
 }
 CommandRegistry&      WorkspaceRuntime::commands() noexcept { return *impl_->commands_; }
 ToolRegistry&         WorkspaceRuntime::tools() noexcept { return impl_->tools_; }

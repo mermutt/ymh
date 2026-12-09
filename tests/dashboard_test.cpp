@@ -135,7 +135,8 @@ void drain_fully(SupervisorHarness& harness, int times = 4) {
 // A live workspace with two sessions, backed by a stopped-but-attached
 // connection so the dashboard paths run without a real daemon.
 struct DashboardFixture {
-    explicit DashboardFixture(const std::string& name)
+    explicit DashboardFixture(const std::string& name, bool activate = true,
+                              nlohmann::json session_list = nlohmann::json::array())
         : previous_home(std::getenv("HOME") == nullptr ? std::string{} : std::getenv("HOME")),
           root(), registry(WorkspaceRegistry::open(registry_config(root.path()))) {
         const std::filesystem::path home = root.path() / "home";
@@ -159,12 +160,14 @@ struct DashboardFixture {
             file << "alpha\n";
         }
         harness->seed_active_workspace(model);
-        harness->activate_session(workspace, kS1);
+        if (activate) {
+            harness->activate_session(workspace, kS1);
+        }
 
         harness->on_scan({spec_for(row, "boot-a")});
         drain_fully(*harness);
         harness->drop_connection(workspace);
-        harness->install_session_list_reply(nlohmann::json::array(), 0);
+        harness->install_session_list_reply(std::move(session_list), 0);
         harness->on_link_state(workspace, SupervisorLinkState::Attached, "test");
         drain_fully(*harness);
 
@@ -241,6 +244,52 @@ TEST(Dashboard, CtrlDConfirmsAndStopsTheDaemonWithoutDeletingSessions) {
     EXPECT_EQ(params->at("reason").get<std::string>(), "daemon_stop");
     // The session rows are untouched; a daemon stop is not a session delete.
     EXPECT_EQ(fixture.harness->model().dashboard.rows.size(), 2U);
+}
+
+TEST(Dashboard, LaunchJoinsUserSessionNotAnInternalWatchMonitor) {
+    nlohmann::json live = nlohmann::json::array();
+    live.push_back({{"id", "monitor"},
+                    {"ordinal", 9},
+                    {"archived", false},
+                    {"title", "watch: mchat"},
+                    {"kind", "root"},
+                    {"updated_at_ms", 900},
+                    {"live", true},
+                    {"internal", true}});
+    live.push_back({{"id", "user"},
+                    {"ordinal", 1},
+                    {"archived", false},
+                    {"title", "tui"},
+                    {"kind", "root"},
+                    {"updated_at_ms", 100},
+                    {"live", true},
+                    {"internal", false}});
+    DashboardFixture fixture("ymh-dashboard-internal-join", /*activate=*/false,
+                             std::move(live));
+
+    WorkspaceModel* workspace = fixture.harness->mutable_model().activeWorkspace();
+    ASSERT_NE(workspace, nullptr);
+    EXPECT_EQ(workspace->activeSessionId(), SessionId{"user"});
+    EXPECT_EQ(fixture.harness->submitted_count("session.create"), 0U);
+}
+
+TEST(Dashboard, LaunchCreatesFreshSessionWhenOnlyAnInternalMonitorIsLive) {
+    nlohmann::json live = nlohmann::json::array();
+    live.push_back({{"id", "monitor"},
+                    {"ordinal", 9},
+                    {"archived", false},
+                    {"title", "watch: mchat"},
+                    {"kind", "root"},
+                    {"updated_at_ms", 900},
+                    {"live", true},
+                    {"internal", true}});
+    DashboardFixture fixture("ymh-dashboard-internal-only", /*activate=*/false,
+                             std::move(live));
+
+    WorkspaceModel* workspace = fixture.harness->mutable_model().activeWorkspace();
+    ASSERT_NE(workspace, nullptr);
+    EXPECT_TRUE(workspace->activeSessionId().value.empty());
+    EXPECT_EQ(fixture.harness->submitted_count("session.create"), 1U);
 }
 
 TEST(ResumePicker, TypeToSearchFiltersStoredSessions) {

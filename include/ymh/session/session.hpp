@@ -77,6 +77,16 @@ void from_json(const nlohmann::json& json, SessionHeader& header);
 // Throws std::invalid_argument (S9) on any violation.
 void validateHeader(const SessionHeader& header);
 
+// Internal sessions are daemon-owned background work (for example a watch
+// monitor). They are real stored sessions, but the supervisor must not
+// auto-attach to one on launch or list it in the user session pickers: the
+// watch conversation belongs to the monitor, and `notify` is its user-visible
+// channel. The marker lives in the opaque `SessionHeader::metadata` bag so
+// pre-marker sessions stay ordinary. `purpose` is a short stable tag such as
+// "watch".
+[[nodiscard]] std::string internal_session_metadata(std::string_view purpose);
+[[nodiscard]] bool        session_is_internal(const SessionHeader& header) noexcept;
+
 // 01 S14: the workspace root must exist and be a directory. Throws
 // std::invalid_argument. Never chdir()s and never creates the directory.
 void validateWorkspaceRoot(const std::filesystem::path& cwd);
