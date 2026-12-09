@@ -1792,7 +1792,23 @@ void AgentLoop::runTurn() {
         if (watch_turn && all_tool_errors) {
             // A periodic check whose whole tool batch failed (timeout, closed
             // transport, denied) is not evidence of a new message and must not
-            // trigger the corrective nudge or a second battery of calls.
+            // trigger the corrective nudge or a second battery of calls. Keep a
+            // log line: the monitor session is not user-visible, so a failing
+            // check would otherwise be silent until the next interval.
+            if (services_.logger != nullptr) {
+                std::string detail;
+                for (const payload::ToolResult& result : scheduled.results) {
+                    if (result.error.has_value() && !result.error->empty()) {
+                        detail = *result.error;
+                        break;
+                    }
+                    if (detail.empty() && !result.output.empty()) {
+                        detail = result.output;
+                    }
+                }
+                services_.logger->warn(
+                    "watch: monitor tool batch failed for " + session_.id().value + ": " + detail);
+            }
             session_.append(payload::TurnEnded{turn, response.finish});
             state_ = AgentState::Idle;
             noteTerminal();
