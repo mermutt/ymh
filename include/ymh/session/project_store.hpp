@@ -72,8 +72,8 @@ bool update_project_title(const ProjectId& id, std::string_view title);
 //   1. `<root>/.ymh/project` pointer, updating a moved root;
 //   2. canonical-root match in the global index;
 //   3. a new UUID.
-// Creates `~/.ymh/projects/<id>` and the pointer. Refuses `$HOME` and roots
-// inside the global store.
+// Creates `~/.ymh/projects/<id>` and the pointer. `$HOME` is allowed (its
+// `.ymh` is the global store); roots inside the global store are refused.
 [[nodiscard]] ProjectRecord resolve_project(const std::filesystem::path& root,
                                             std::string_view               title);
 

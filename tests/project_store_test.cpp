@@ -89,9 +89,15 @@ TEST_F(ProjectStoreTest, MovedRootUsesThePointerAndUpdatesMetadata) {
     EXPECT_EQ(loaded->root, fs::canonical(new_root));
 }
 
-TEST_F(ProjectStoreTest, RefusesHomeAndTheGlobalStore) {
-    EXPECT_THROW(static_cast<void>(resolve_project(fs::path{std::getenv("HOME")}, "home")),
-                 std::runtime_error);
+TEST_F(ProjectStoreTest, AllowsHomeAndRefusesTheGlobalStore) {
+    const fs::path home = std::getenv("HOME");
+    const ProjectRecord project = resolve_project(home, "home");
+    EXPECT_EQ(project.root, fs::canonical(home));
+    EXPECT_TRUE(fs::is_regular_file(project_pointer_path(home)));
+    EXPECT_TRUE(fs::is_regular_file(project_metadata_path(project.id)));
+
+    // `$HOME/.ymh` is the global store nested inside the home project; the
+    // store itself and its children are still not project roots.
     const fs::path global = global_project_root();
     fs::create_directories(global / "nested");
     EXPECT_THROW(static_cast<void>(resolve_project(global, "global")), std::runtime_error);

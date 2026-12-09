@@ -362,10 +362,10 @@ std::vector<ProjectRecord> list_projects() {
 ProjectRecord resolve_project(const std::filesystem::path& root, std::string_view title) {
     migrate_legacy_registry_once();
     const std::filesystem::path canonical = canonical_existing(root);
-    const std::filesystem::path home      = home_root();
-    if (canonical == home) {
-        throw std::runtime_error("$HOME cannot be a project root");
-    }
+    // `$HOME` itself is a valid root: its `.ymh` directory is the global store,
+    // and the workspace-local names (`project`, `watches.json`, `skills/`, ...)
+    // do not collide with the global `projects/` tree. Roots *inside* the
+    // global store remain refused below.
     const std::filesystem::path global_root = global_project_root();
     const std::string           global_text = global_root.generic_string();
     const std::string           root_text   = canonical.generic_string();

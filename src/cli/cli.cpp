@@ -430,8 +430,10 @@ int run_host_command(const std::vector<std::string>& args, std::ostream& out, st
         return 2;
     }
 
-    // 89-D16: a workspace root that is (or contains) $HOME would let the L2
-    // write grant bless the home tree -- refuse before any daemon turn runs.
+    // 89-D16: a workspace root that is a strict ancestor of $HOME (or a
+    // sensitive system path) would let the L2 write grant bless the whole home
+    // tree -- refuse before any daemon turn runs. `$HOME` itself is allowed:
+    // its `.ymh` is the global store and the user chose that root explicitly.
     {
         const char*                    home_env = std::getenv("HOME");
         const std::filesystem::path    home =

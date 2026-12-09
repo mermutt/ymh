@@ -142,7 +142,7 @@ std::expected<std::filesystem::path, std::string> validate_workspace_root(
                                canonical.string());
     }
     if (const std::optional<std::filesystem::path> home = home_directory();
-        home.has_value() && canonical == *home) {
+        home.has_value() && canonical == *home && canonical != primary_canonical) {
         return std::unexpected("refusing to allow the home directory; choose a project "
                                "directory inside it");
     }

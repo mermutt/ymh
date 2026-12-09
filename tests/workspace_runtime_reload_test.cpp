@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 
 #include "test_support.hpp"
@@ -14,6 +15,7 @@
 #include "ymh/config/config.hpp"
 #include "ymh/llm/fake_llm.hpp"
 #include "ymh/policy/permission_policy.hpp"
+#include "ymh/session/project_store.hpp"
 #include "ymh/session/session_manager.hpp"
 
 namespace {
@@ -62,6 +64,30 @@ PermissionRequest outside_shell(const fs::path& root) {
     return request;
 }
 
+class ScopedHome {
+public:
+    explicit ScopedHome(const fs::path& value) {
+        if (const char* previous = std::getenv("HOME"); previous != nullptr) {
+            previous_ = previous;
+        }
+        ::setenv("HOME", value.c_str(), 1);
+    }
+
+    ~ScopedHome() {
+        if (previous_.has_value()) {
+            ::setenv("HOME", previous_->c_str(), 1);
+        } else {
+            ::unsetenv("HOME");
+        }
+    }
+
+    ScopedHome(const ScopedHome&)            = delete;
+    ScopedHome& operator=(const ScopedHome&) = delete;
+
+private:
+    std::optional<std::string> previous_;
+};
+
 struct RuntimeFixture {
     ymh_test::TempWorkspace workspace;
     fs::path                config_dir;
@@ -76,13 +102,17 @@ struct RuntimeFixture {
     }
 
     std::unique_ptr<WorkspaceRuntime> create(bool global_store = false) {
+        return create_at(workspace.root, global_store);
+    }
+
+    std::unique_ptr<WorkspaceRuntime> create_at(const fs::path& root, bool global_store) {
         ConfigPaths paths;
         paths.global    = config_path;
-        paths.workspace = workspace_config_path(workspace.root);
+        paths.workspace = workspace_config_path(root);
 
         WorkspaceRuntimeOptions options;
         options.config      = load_config(paths);
-        options.root        = workspace.root;
+        options.root        = root;
         options.config_path = config_path;
         options.boot_id     = BootId{"test-boot"};
         // The supervisor host attaches a resolver; watches only resume when it
@@ -206,6 +236,31 @@ TEST(WorkspaceRuntimeReload, GlobalStoreWritesSessionsUnderHome) {
     } else {
         ::setenv("HOME", previous_home.c_str(), 1);
     }
+}
+
+TEST(WorkspaceRuntimeReload, HomeRootUsesTheGlobalStoreInsideIt) {
+    RuntimeFixture fixture;
+    const fs::path home = fixture.workspace.root / "home";
+    fs::create_directories(home);
+    ScopedHome scoped_home(home);
+
+    SessionId session;
+    {
+        std::unique_ptr<WorkspaceRuntime> runtime = fixture.create_at(home, true);
+        ASSERT_NE(runtime, nullptr);
+        SessionOptions options;
+        options.cwd   = home;
+        options.model = "fake-model";
+        options.title = "home";
+        session       = runtime->sessions().createSession(options);
+    }
+
+    const ProjectRecord project = resolve_project(home, "home");
+    EXPECT_TRUE(fs::is_regular_file(project_sessions_root(project.id) / session.value /
+                                    "events.jsonl"));
+    EXPECT_TRUE(fs::is_regular_file(project_pointer_path(home)));
+    // `$HOME/.ymh` is the global store, never the legacy per-workspace store.
+    EXPECT_FALSE(fs::exists(home / ".ymh" / "sessions" / session.value));
 }
 
 TEST(WorkspaceRuntimeReload, InvalidEditKeepsTheLastGoodPolicy) {

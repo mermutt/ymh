@@ -142,8 +142,9 @@ HeadlessResult run_headless(const HeadlessOptions& options) {
         return result;
     }
 
-    // 89-D16: refuse a workspace root that is (or contains) $HOME / a sensitive
-    // system path before any turn runs (the L2 write grant would bless it).
+    // 89-D16: refuse a workspace root that is a strict ancestor of $HOME / a
+    // sensitive system path before any turn runs (the L2 write grant would
+    // bless it). `$HOME` itself is an explicit choice and is allowed.
     {
         const char*                 home_env = std::getenv("HOME");
         const std::filesystem::path home =

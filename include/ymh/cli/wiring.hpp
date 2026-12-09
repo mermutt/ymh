@@ -58,10 +58,12 @@ namespace ymh {
 // `agent.plan.section` is empty.
 [[nodiscard]] std::string default_plan_section();
 
-// 89-D16 (L6): refuse a workspace whose canonical root is `home`, an ancestor of
-// `home`, or a sensitive system path (`/`, `/home`, `/etc`, `/usr`, ...). A
-// non-nullopt result is the refusal detail; the daemon/CLI startup path prints
-// it and exits 2 before any turn runs. An empty `home` skips the home check.
+// 89-D16 (L6): refuse a workspace whose canonical root is a strict ancestor of
+// `home` (for example `/home`) or a sensitive system path (`/`, `/home`, `/etc`,
+// `/usr`, ...). `$HOME` itself is allowed; its `.ymh` directory is the global
+// project store, and the user chose that root explicitly. A non-nullopt result
+// is the refusal detail; the daemon/CLI startup path prints it and exits 2
+// before any turn runs. An empty `home` skips the home check.
 [[nodiscard]] std::optional<std::string> clamp_or_refuse_root(
     const std::filesystem::path& canonical_root,
     const std::filesystem::path& home);
@@ -69,10 +71,10 @@ namespace ymh {
 // Resolve the `/new [dir]` target for the TUI. Empty (or ".") returns
 // `active_root`. `~` and `~/...` expand against `home`; a relative path
 // resolves against `active_root`. The result is canonical, must be an existing
-// directory, and must pass `clamp_or_refuse_root` (so `$HOME` and sensitive
-// system paths are refused exactly like daemon startup). On success `out` is
-// set and the returned optional is empty; on failure it carries the
-// user-facing reason.
+// directory, and must pass `clamp_or_refuse_root` (so a strict ancestor of
+// `$HOME` and sensitive system paths are refused exactly like daemon startup).
+// On success `out` is set and the returned optional is empty; on failure it
+// carries the user-facing reason.
 [[nodiscard]] std::optional<std::string> resolve_session_directory(
     std::string_view             raw,
     const std::filesystem::path& active_root,

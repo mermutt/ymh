@@ -478,7 +478,7 @@ std::optional<std::string> clamp_or_refuse_root(const std::filesystem::path& can
         if (home_error) {
             canonical_home = home.lexically_normal();
         }
-        if (path_is_within(canonical_home, root)) {
+        if (canonical_home != root && path_is_within(canonical_home, root)) {
             return "workspace root contains $HOME: " + root.string();
         }
     }

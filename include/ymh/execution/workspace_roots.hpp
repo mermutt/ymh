@@ -53,10 +53,11 @@ namespace ymh {
 
 // Validate one additional root: must resolve to an existing directory, must be
 // absolute (relative paths resolve against `primary`), must not be `/` or a
-// system/home directory, must not be an ancestor of `primary` or of an existing
-// root, must not be under the canonical `/tmp` scratch area, and must not be
-// already covered by an existing root. Returns the canonical directory or a
-// human-readable refusal.
+// system directory, must not be the home directory unless it is the primary
+// root, must not be an ancestor of `primary` or of an existing root, must not
+// be under the canonical `/tmp` scratch area, and must not be already covered
+// by an existing root. Returns the canonical directory or a human-readable
+// refusal.
 [[nodiscard]] std::expected<std::filesystem::path, std::string>
 validate_workspace_root(const std::filesystem::path&              candidate,
                         const std::filesystem::path&              primary,

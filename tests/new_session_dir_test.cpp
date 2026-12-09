@@ -1,6 +1,7 @@
 // `/new [dir]` target resolution. The supervisor resolves the command's tail
 // against the active workspace root, expands `~`, and enforces the same
-// daemon-start clamp: the home tree and sensitive system paths are refused.
+// daemon-start clamp: a strict ancestor of the home tree and sensitive system
+// paths are refused; `$HOME` itself is a valid target.
 
 #include <gtest/gtest.h>
 
@@ -90,18 +91,19 @@ TEST_F(NewSessionDirTest, TildeExpandsToHome) {
     EXPECT_EQ(out, canonical(home / "chat"));
 }
 
-TEST_F(NewSessionDirTest, HomeItselfIsRefused) {
+TEST_F(NewSessionDirTest, HomeItselfIsAccepted) {
     fs::path out;
-    const auto refusal = resolve("~", out);
-    ASSERT_TRUE(refusal.has_value());
-    EXPECT_NE(refusal->find("$HOME"), std::string::npos);
+    EXPECT_FALSE(resolve("~", out).has_value());
+    EXPECT_EQ(out, canonical(home));
 
-    EXPECT_TRUE(resolve(canonical(home).string(), out).has_value());
+    EXPECT_FALSE(resolve(canonical(home).string(), out).has_value());
+    EXPECT_EQ(out, canonical(home));
 }
 
 TEST_F(NewSessionDirTest, AncestorOfHomeIsRefused) {
     // `root/..` is the temp root that contains the fake home: daemon startup
-    // refuses a root that is (or contains) `$HOME`, so the resolver must too.
+    // refuses a root that is a strict ancestor of `$HOME`, so the resolver must
+    // too.
     fs::path out;
     const auto refusal = resolve("..", out);
     ASSERT_TRUE(refusal.has_value());
