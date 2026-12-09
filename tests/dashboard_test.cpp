@@ -249,6 +249,51 @@ TEST(Dashboard, CtrlDConfirmsAndStopsTheDaemonWithoutDeletingSessions) {
     EXPECT_EQ(fixture.harness->model().dashboard.rows.size(), 2U);
 }
 
+TEST(Dashboard, CtrlDDeletesAStoredSessionWhenTheDaemonIsStopped) {
+    DashboardFixture fixture("ymh-dashboard-delete-stopped");
+    const std::filesystem::path ws = fixture.root.path() / "ws";
+    const SessionId             session{ymh_test::fresh_uuid()};
+
+    {
+        PersistenceConfig config;
+        config.workspace_root = ws;
+        config.db_path        = ws / ".ymh" / "sessions.db";
+        config.lock_path      = ws / ".ymh" / "daemon.lock";
+        config.boot_id        = BootId{"dashboard-delete"};
+        auto store            = SessionPersistence::open(config);
+        store->create(ymh_test::root_header(ws, session.value));
+    }
+
+    // Ctrl+D stopped the daemon (or it never started); the stored session must
+    // still be deletable from /resume.
+    WorkspaceModel* workspace = fixture.harness->mutable_model().activeWorkspace();
+    ASSERT_NE(workspace, nullptr);
+    workspace->live         = false;
+    workspace->daemonStatus = DaemonStatus::NotRunning;
+
+    WorkspaceHistory stored = history(fixture.workspace, {session});
+    stored.live             = false;
+    seed_loaded_catalog(fixture.harness->mutable_model(), {stored});
+
+    ASSERT_TRUE(fixture.harness->dispatch_command_line("/resume"));
+    drain_fully(*fixture.harness);
+    ASSERT_EQ(fixture.harness->model().mode, UiMode::Switcher);
+    ASSERT_EQ(fixture.harness->model().switcher.source, SwitcherSource::History);
+
+    SwitcherCursor cursor;
+    cursor.workspace = fixture.workspace;
+    cursor.session   = session;
+    fixture.harness->mutable_model().switcher.cursor = cursor;
+
+    ASSERT_TRUE(fixture.harness->dispatch_key("ctrl-d"));
+    ASSERT_TRUE(fixture.harness->dispatch_key("ctrl-d"));
+    drain_fully(*fixture.harness);
+
+    EXPECT_FALSE(std::filesystem::exists(ws / ".ymh" / "sessions" / session.value));
+    EXPECT_TRUE(fixture.harness->model().session(session) == nullptr);
+    EXPECT_EQ(fixture.harness->submitted_count("session.delete"), 0U);
+}
+
 TEST(Dashboard, LaunchJoinsUserSessionNotAnInternalWatchMonitor) {
     nlohmann::json live = nlohmann::json::array();
     live.push_back({{"id", "monitor"},

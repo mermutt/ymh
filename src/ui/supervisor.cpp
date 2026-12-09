@@ -49,6 +49,7 @@
 #include "ymh/registry/registry.hpp"
 #include "ymh/session/events.hpp"
 #include "ymh/session/project_store.hpp"
+#include "ymh/session/session.hpp"
 #include "ymh/session/session_persistence.hpp"
 #include "ymh/transport/protocol.hpp"
 #include "ymh/ui/command_registry.hpp"
@@ -5060,11 +5061,15 @@ private:
         }
         const SessionId   session   = *cursor.session;
         const WorkspaceId workspace = cursor.workspace;
+        const std::optional<SwitcherCursor> next = next_cursor_after_session_delete(cursor);
         if (!workspace_has_live_daemon(workspace)) {
-            push_notice("workspace not running; use `ymh session prune`");
+            // Ctrl+D can stop a daemon; deleting a stored session must still
+            // work afterwards. With no writer resident, open the host-scoped
+            // store directly and append the terminal event (the same operation
+            // `SessionManager::deleteSession` performs in the daemon).
+            delete_session_without_daemon(workspace, session, next);
             return;
         }
-        const std::optional<SwitcherCursor> next = next_cursor_after_session_delete(cursor);
         nlohmann::json params{{"session", session.value},
                               {"confirm", true},
                               {"only_if_empty", false},
@@ -5080,6 +5085,62 @@ private:
                           apply_session_deleted(workspace, session, next);
                       });
                   });
+    }
+
+    void delete_session_without_daemon(const WorkspaceId& workspace, const SessionId& session,
+                                       const std::optional<SwitcherCursor>& next) {
+        if (options_.registry == nullptr) {
+            push_notice("cannot delete session: registry unavailable");
+            return;
+        }
+        const std::optional<WorkspaceRecord> record = options_.registry->findById(workspace);
+        if (!record.has_value()) {
+            push_notice("cannot delete session: project is no longer registered");
+            return;
+        }
+
+        const SessionStorePaths paths = locate_session_store(record->canonicalPath);
+        PersistenceConfig       config;
+        config.workspace_root  = record->canonicalPath;
+        config.db_path         = paths.db_path;
+        config.lock_path       = paths.lock_path;
+        config.store_lock_path = paths.store_lock_path;
+        config.boot_id         = BootId{"tui-delete"};
+
+        std::unique_ptr<SessionPersistence> store;
+        try {
+            store = SessionPersistence::open(config);
+        } catch (const StoreOpenError& error) {
+            if (error.code() == StoreOpenErrorCode::Locked) {
+                push_notice("workspace started; try again");
+            } else {
+                push_notice("cannot delete session: " + std::string{error.what()});
+            }
+            return;
+        } catch (const std::exception& error) {
+            push_notice("cannot delete session: " + std::string{error.what()});
+            return;
+        }
+
+        try {
+            TypedEvent<payload::SessionEnded> ended;
+            ended.id         = make_event_id();
+            ended.session_id = session;
+            ended.timestamp  = std::chrono::system_clock::now();
+            ended.payload    = payload::SessionEnded{payload::SessionEndReason::Deleted};
+            store->eraseWithEvent(session, encode(ended));
+        } catch (const DependentSessionError&) {
+            push_notice("session has dependent sessions");
+            return;
+        } catch (const std::exception& error) {
+            push_notice("session delete failed: " + std::string{error.what()});
+            return;
+        }
+
+        // Release the sidecar lock before the catalog refresh; the daemon may
+        // be respawned right after the row disappears.
+        store.reset();
+        apply_session_deleted(workspace, session, next);
     }
 
     // 51-D4.10: the cursor after deleting `cursor`'s session — the previous
