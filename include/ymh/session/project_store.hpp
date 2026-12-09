@@ -44,6 +44,20 @@ struct ProjectRecord {
 
 [[nodiscard]] ProjectId make_project_id();
 
+// Where a workspace's sessions actually live: the global project store when it
+// has been created, otherwise the legacy `<workspace>/.ymh` store. Read-only
+// callers (export, catalog, CLI show/replay) must use this instead of assuming
+// the legacy location; the paths are not created here.
+struct SessionStorePaths {
+    std::filesystem::path db_path;          // legacy or global sessions.db
+    std::filesystem::path sessions_dir;     // legacy or global sessions/
+    std::filesystem::path lock_path;        // <workspace>/.ymh/daemon.lock
+    std::filesystem::path store_lock_path;  // global project store lock; empty for legacy
+    bool                  global = false;
+};
+
+[[nodiscard]] SessionStorePaths locate_session_store(const std::filesystem::path& workspace);
+
 // A stable runtime directory component derived from the canonical root. Never
 // used as durable identity; it only names the per-daemon runtime directory.
 [[nodiscard]] std::string runtime_key_for_root(const std::filesystem::path& root);

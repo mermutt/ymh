@@ -20,7 +20,10 @@
 #include <ftxui/component/event.hpp>
 #include <nlohmann/json.hpp>
 
+#include "test_support.hpp"
+
 #include "ymh/registry/registry.hpp"
+#include "ymh/session/project_store.hpp"
 #include "ymh/transport/protocol.hpp"
 #include "ymh/ui/session_catalog.hpp"
 #include "ymh/ui/supervisor_harness.hpp"
@@ -290,6 +293,68 @@ TEST(Dashboard, LaunchCreatesFreshSessionWhenOnlyAnInternalMonitorIsLive) {
     ASSERT_NE(workspace, nullptr);
     EXPECT_TRUE(workspace->activeSessionId().value.empty());
     EXPECT_EQ(fixture.harness->submitted_count("session.create"), 1U);
+}
+
+TEST(Dashboard, ExportReadsTheGlobalProjectStore) {
+    DashboardFixture fixture("ymh-dashboard-export");
+    const std::filesystem::path root = fixture.root.path() / "ws";
+
+    const ProjectRecord project = resolve_project(root, "export-project");
+    {
+        std::error_code error;
+        std::filesystem::create_directories(project_sessions_root(project.id), error);
+        ASSERT_FALSE(error);
+    }
+    const SessionStorePaths paths = locate_session_store(root);
+    ASSERT_TRUE(paths.global);
+    EXPECT_EQ(paths.sessions_dir, project_sessions_root(project.id));
+
+    SessionHeader header = ymh_test::root_header(root, ymh_test::fresh_uuid());
+    header.title         = "export test";
+    header.model         = "fake-model";
+    const SessionId session = header.id;
+    {
+        PersistenceConfig config;
+        config.workspace_root  = root;
+        config.db_path         = paths.db_path;
+        config.lock_path       = paths.lock_path;
+        config.store_lock_path = paths.store_lock_path;
+        config.boot_id         = BootId{"export-test"};
+        auto store             = SessionPersistence::open(config);
+        store->create(header);
+        store->append(session, ymh_test::event_for(session.value, EventType::SessionStarted,
+                                                   ymh_test::started_payload()));
+        store->append(
+            session,
+            ymh_test::event_for(session.value, EventType::UserMessage,
+                                nlohmann::json{
+                                    {"id", "message-1"},
+                                    {"content", nlohmann::json::array({{{"kind", "text"},
+                                                                        {"text", "hello export"}}})}}));
+    }
+
+    fixture.harness->activate_session(fixture.workspace, session);
+    ASSERT_TRUE(fixture.harness->dispatch_command_line("/export"));
+
+    const SessionUiState* state = fixture.harness->model().session(session);
+    ASSERT_NE(state, nullptr);
+    ASSERT_FALSE(state->conversation.entries.empty());
+    const ConversationEntry& notice = state->conversation.entries.back();
+    EXPECT_EQ(notice.role, ConversationRole::System);
+    EXPECT_NE(notice.text.find("exported session to"), std::string::npos) << notice.text;
+
+    std::filesystem::path exported;
+    for (const auto& entry : std::filesystem::directory_iterator(root)) {
+        if (entry.path().extension() == ".md") {
+            exported = entry.path();
+        }
+    }
+    ASSERT_FALSE(exported.empty());
+    std::ifstream     input{exported, std::ios::binary};
+    const std::string body{std::istreambuf_iterator<char>(input),
+                           std::istreambuf_iterator<char>()};
+    EXPECT_NE(body.find("# export test"), std::string::npos);
+    EXPECT_NE(body.find("hello export"), std::string::npos);
 }
 
 TEST(ResumePicker, TypeToSearchFiltersStoredSessions) {

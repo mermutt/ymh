@@ -48,6 +48,7 @@
 #include "ymh/llm/redaction.hpp"
 #include "ymh/registry/registry.hpp"
 #include "ymh/session/events.hpp"
+#include "ymh/session/project_store.hpp"
 #include "ymh/session/session_persistence.hpp"
 #include "ymh/transport/protocol.hpp"
 #include "ymh/ui/command_registry.hpp"
@@ -3734,9 +3735,13 @@ private:
         }
 
         const std::filesystem::path root{workspace->cwd};
+        const SessionStorePaths     store_paths = locate_session_store(root);
         PersistenceConfig           config;
-        config.db_path   = root / ".ymh" / "sessions.db";
-        config.lock_path = root / ".ymh" / "daemon.lock";
+        config.workspace_root  = root;
+        config.db_path         = store_paths.db_path;
+        config.lock_path       = store_paths.lock_path;
+        config.store_lock_path = store_paths.store_lock_path;
+        config.boot_id         = BootId{"export"};
 
         const SessionId                session = workspace->activeSessionId();
         std::optional<SessionHeader>   header;

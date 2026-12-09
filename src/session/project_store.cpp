@@ -220,6 +220,38 @@ std::filesystem::path project_pointer_path(const std::filesystem::path& root) {
     return root / ".ymh" / "project";
 }
 
+SessionStorePaths locate_session_store(const std::filesystem::path& workspace) {
+    SessionStorePaths paths;
+    paths.db_path      = workspace / ".ymh" / "sessions.db";
+    paths.sessions_dir = workspace / ".ymh" / "sessions";
+    paths.lock_path    = workspace / ".ymh" / "daemon.lock";
+
+    std::optional<ProjectRecord> project;
+    try {
+        project = find_project_by_root(workspace);
+    } catch (const std::exception&) {
+        // A missing/broken global index falls back to the legacy store.
+    }
+    if (!project.has_value()) {
+        return paths;
+    }
+
+    std::error_code error;
+    const bool global =
+        (std::filesystem::is_directory(project_sessions_root(project->id), error) && !error) ||
+        (std::filesystem::is_regular_file(project_dir(project->id) / "sessions.db", error) &&
+         !error);
+    if (!global) {
+        return paths;
+    }
+
+    paths.global          = true;
+    paths.db_path         = project_dir(project->id) / "sessions.db";
+    paths.sessions_dir    = project_sessions_root(project->id);
+    paths.store_lock_path = project_store_lock_path(project->id);
+    return paths;
+}
+
 ProjectId make_project_id() {
     std::array<unsigned char, 16> bytes{};
     std::random_device            device;
