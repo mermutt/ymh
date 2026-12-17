@@ -41,6 +41,7 @@ add_executable(ymh_file_store_tests
     composer_text_test.cpp
     ui_scroll_clipboard_test.cpp
     project_store_test.cpp
+    daemon_stop_test.cpp
 )
 
 target_include_directories(ymh_file_store_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -61,6 +62,7 @@ target_link_libraries(ymh_file_store_tests
         ymh::ui
         ymh::llm
         ymh::transport
+        ymh::cli
         ymh::core
         SQLite3::SQLite3
         Threads::Threads

@@ -1910,25 +1910,45 @@ AttachResult HostLifecycle::ensureRunning(WorkspaceId workspace, AttachIdentity 
             // older clients are attached. `daemon_stop` is the existing
             // administrative override; `active_turns == 0` is the safety gate.
             bool shutdown_requested = false;
+            bool turns_in_flight = false;
             try {
                 (void)probe.connection->request(protocol::method::kHostShutdown,
                                                 {{"reason", "daemon_stop"}});
                 shutdown_requested = true;
+            } catch (const protocol::RpcException& error) {
+                if (error.code() == protocol::code_value(protocol::AppCode::TurnsInFlight)) {
+                    turns_in_flight = true;
+                }
+                // Automation profiles cannot call host.shutdown. Re-ask over the
+                // Interactive control channel; `daemon_stop` is the
+                // administrative override, and `active_turns == 0` is the gate.
             } catch (const std::exception&) {
                 // Automation profiles cannot call host.shutdown. Re-ask over the
                 // Interactive control channel; `daemon_stop` is the
                 // administrative override, and `active_turns == 0` is the gate.
             }
-            if (!shutdown_requested) {
+            if (!shutdown_requested && !turns_in_flight) {
                 try {
                     std::unique_ptr<HostConnection> control = connect_to(record->host->socketPath);
                     (void)control->request(protocol::method::kHostShutdown,
                                            {{"reason", "daemon_stop"}});
                     shutdown_requested = true;
                     control->close();
+                } catch (const protocol::RpcException& error) {
+                    if (error.code() ==
+                        protocol::code_value(protocol::AppCode::TurnsInFlight)) {
+                        turns_in_flight = true;
+                    }
                 } catch (const std::exception&) {
                     // The daemon may already be draining; the wait below decides.
                 }
+            }
+            if (turns_in_flight) {
+                // A turn started between hello and the shutdown request. Keep
+                // using the old daemon instead of cancelling the turn.
+                return AttachResult{std::move(probe.connection), false,
+                                    "daemon is out of date; restart deferred: "
+                                    "turn(s) in flight"};
             }
             probe.connection->close();
 

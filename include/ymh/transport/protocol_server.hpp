@@ -230,8 +230,11 @@ private:
 
     // 16 §4.4 (O-H2): io-thread admission pre-check run BEFORE requestShutdown
     // latches Draining. `caller` is the dispatching connection; `reason` is the
-    // parsed wire reason. Only `daemon_stop` bypasses the owner checks.
-    [[nodiscard]] bool admit_shutdown(const Connection& caller, ShutdownReason reason) const;
+    // parsed wire reason. `daemon_stop` bypasses the owner checks but still
+    // honours the in-flight-turn safety gate unless `force` is carried in the
+    // request payload (`host.shutdown{reason: daemon_stop, force: true}`).
+    [[nodiscard]] bool admit_shutdown(const Connection& caller, ShutdownReason reason,
+                                      bool force = false) const;
 
     [[nodiscard]] HostStatus compose_status(const Connection& conn) const;
     [[nodiscard]] nlohmann::json stream_notification(SubscriptionId subscription, bool replay,

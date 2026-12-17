@@ -391,8 +391,18 @@ void ProtocolServer::handle_method(Connection& conn, const Request& request,
             const std::string reason = request.params.is_object()
                                            ? request.params.value("reason", std::string{})
                                            : std::string{};
+            const bool force = request.params.is_object() &&
+                               request.params.value("force", false);
             const ShutdownReason parsed = parse_shutdown_reason(reason);
-            if (!admit_shutdown(conn, parsed)) {
+            if (!admit_shutdown(conn, parsed, force)) {
+                if (parsed == ShutdownReason::DaemonStop) {
+                    const std::size_t active =
+                        config_.active_turns ? config_.active_turns() : 0;
+                    throw RpcException(
+                        code_value(AppCode::TurnsInFlight),
+                        "daemon has " + std::to_string(active) +
+                            " turn(s) in flight; shutdown refused (pass force to cancel)");
+                }
                 throw RpcException(code_value(AppCode::NotLastOwner),
                                    "daemon still has another owner; shutdown refused");
             }
@@ -1311,9 +1321,11 @@ void ProtocolServer::set_owner_liveness_sink(OwnerLivenessSink sink) {
     owner_liveness_sink_ = std::move(sink);
 }
 
-bool ProtocolServer::admit_shutdown(const Connection& caller, ShutdownReason reason) const {
+bool ProtocolServer::admit_shutdown(const Connection& caller, ShutdownReason reason,
+                                    bool force) const {
     if (reason == ShutdownReason::DaemonStop) {
-        return true;
+        const std::size_t active = config_.active_turns ? config_.active_turns() : 0;
+        return active == 0 || force;
     }
 
     std::size_t live_supervisors = 0;

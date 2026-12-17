@@ -2911,7 +2911,16 @@ private:
         std::erase_if(doomed, [this](const WorkspaceId& id) {
             return ensure_in_flight_.count(id) != 0;
         });
+        std::optional<UiModel::StoppedWorkspace> stopped;
         for (const WorkspaceId& id : doomed) {
+            const bool active_stopped = id == model_.activeWorkspaceId;
+            if (active_stopped) {
+                stopped = UiModel::StoppedWorkspace{
+                    id, workspace_label(id),
+                    model_.activeWorkspace() != nullptr
+                        ? model_.activeWorkspace()->activeSessionId()
+                        : SessionId{}};
+            }
             if (auto connection = connections_.find(id); connection != connections_.end()) {
                 connection->second->stop();
                 connections_.erase(connection);
@@ -2920,11 +2929,16 @@ private:
             pending_creates_.erase(id);
             pending_new_session_.erase(id);
             pending_resume_.erase(id);
-            model_.eraseWorkspace(id);
+            model_.eraseWorkspace(id, /*promote_active=*/!active_stopped);
             // 58-E37: after `eraseWorkspace` (so the reconcile can pop); the
             // connection is already gone, so the subscription calls are no-ops
             // while the model/adapter cleanup still runs.
             reconcile_subagent_path();
+        }
+        if (stopped.has_value()) {
+            const std::string label = stopped->label;
+            model_.stoppedWorkspace = std::move(*stopped);
+            push_notice("workspace " + label + " stopped — press Enter to restart it");
         }
         if (!doomed.empty()) {
             model_.dirty.markAggregate();
@@ -3643,6 +3657,21 @@ private:
         if (workspace != nullptr) {
             create_session(workspace->id, std::string{});
         }
+    }
+
+    // 16 §4.4 follow-up: when the daemon hosting the active workspace stops,
+    // keep the user on that workspace's stopped screen instead of switching
+    // projects behind their back. Enter here is the explicit restart gesture.
+    void restart_stopped_workspace() {
+        if (!model_.stoppedWorkspace.has_value()) {
+            return;
+        }
+        const UiModel::StoppedWorkspace stopped = *model_.stoppedWorkspace;
+        model_.stoppedWorkspace.reset();
+        model_.activeWorkspaceId = stopped.id;
+        ensure_workspace_running(stopped.id, stopped.session);
+        push_notice("restarting " + stopped.label);
+        model_.dirty.markAggregate();
     }
 
     // `/new <dir>`: create a session in the daemon rooted at another directory.
@@ -5529,6 +5558,15 @@ private:
     }
 
     bool handle_input(const ftxui::Event& event) {
+        if (model_.activeWorkspace() == nullptr && model_.stoppedWorkspace.has_value()) {
+            if (event == ftxui::Event::Return) {
+                restart_stopped_workspace();
+                return true;
+            }
+            // Swallow composer edits until the user explicitly restarts the
+            // workspace; never spill the draft into another project.
+            return true;
+        }
         SessionUiState* state = active();
         if (state == nullptr) {
             if (model_.workspaces.empty()) {

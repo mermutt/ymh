@@ -2495,9 +2495,18 @@ Element build_ui(const UiModel& model, TerminalSize size, const Theme& theme,
                                 .spinner_frame = model.spinner.frame};
     // 49-D2: with zero workspaces the transcript is empty (no `(no active
     // session)` placeholder); the prompt box and status bar remain.
-    Element transcript = model.workspaces.empty()
-                             ? (ftxui::text("") | ftxui::flex)
-                             : (render_conversation(pane, context, out) | ftxui::flex);
+    Element transcript;
+    if (model.workspaces.empty()) {
+        transcript = ftxui::text("") | ftxui::flex;
+    } else if (pane == nullptr && model.stoppedWorkspace.has_value()) {
+        transcript =
+            (ftxui::vbox({ftxui::text("workspace " + model.stoppedWorkspace->label +
+                                      " stopped — press Enter to restart it"),
+                          ftxui::text("")}) |
+             ftxui::flex);
+    } else {
+        transcript = render_conversation(pane, context, out) | ftxui::flex;
+    }
 
     Elements below;
     if (pane != nullptr && !pane->scroll.following) {

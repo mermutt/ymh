@@ -1666,7 +1666,7 @@ void UiModel::pushNotice(std::string text) {
     dirty.markAggregate();
 }
 
-void UiModel::eraseWorkspace(const WorkspaceId& workspace) {
+void UiModel::eraseWorkspace(const WorkspaceId& workspace, bool promote_active) {
     // 97-D3: close the dialog and drop its queue BEFORE the workspace-missing
     // early return, so erasing the dialog's workspace never strands the UI in
     // Dialog with no dialog open.
@@ -1701,7 +1701,7 @@ void UiModel::eraseWorkspace(const WorkspaceId& workspace) {
         }
     }
     workspaces.erase(it);
-    if (activeWorkspaceId == workspace) {
+    if (activeWorkspaceId == workspace && promote_active) {
         WorkspaceId promoted;
         for (const auto& [id, candidate] : workspaces) {
             if (live_switcher_renderable(candidate)) {
@@ -1713,6 +1713,8 @@ void UiModel::eraseWorkspace(const WorkspaceId& workspace) {
             promoted = workspaces.begin()->first;
         }
         activeWorkspaceId = promoted;
+    } else if (activeWorkspaceId == workspace) {
+        activeWorkspaceId = WorkspaceId{};
     }
     if (mode == UiMode::Switcher && switcher.cursor.workspace == workspace) {
         if (switcher.source == SwitcherSource::Live) {
@@ -2243,6 +2245,7 @@ void UiModel::focusWorkspace(const WorkspaceId& workspace) {
         return;
     }
     subagent_path.clear();
+    stoppedWorkspace.reset();
     activeWorkspaceId = workspace;
     dirty.markAggregate();
 }
@@ -2295,6 +2298,7 @@ void UiModel::focusSessionIn(const WorkspaceId& workspace, const SessionId& id) 
     }
     ensureSessionIn(workspace, id);
     subagent_path.clear();
+    stoppedWorkspace.reset();
     activeWorkspaceId = workspace;
     workspace_it->second.setActiveSessionId(id);
     mode = UiMode::Conversation;

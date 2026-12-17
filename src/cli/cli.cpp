@@ -511,10 +511,11 @@ int report_target_error(const WorkspaceTargetResolution& resolution,
     return 2;
 }
 
-int run_daemon_stop(const std::vector<std::string>& args, bool force, std::ostream& out,
-                       std::ostream& err) {
+int run_daemon_stop(const std::vector<std::string>& args, bool force, bool cancel_turns,
+                    std::ostream& out, std::ostream& err) {
     if (args.size() > 2) {
-        err << "ymh: usage: ymh daemon stop [<project-path|title|id>] [--force]\n";
+        err << "ymh: usage: ymh daemon stop [<project-path|title|id>] "
+               "[--force] [--cancel-turns]\n";
         return 2;
     }
 
@@ -567,7 +568,7 @@ int run_daemon_stop(const std::vector<std::string>& args, bool force, std::ostre
     try {
         protocol::HostConnection connection;
         connection.connect(record.host->socketPath.string());
-        [[maybe_unused]] const protocol::HelloResult hello =
+        const protocol::HelloResult hello =
             connection.handshake(protocol::ServerProfile::Interactive,
                                  protocol::ClientInstanceId{generate_uuid_v4()},
                                  protocol::ClientRole::Observer);
@@ -577,14 +578,29 @@ int run_daemon_stop(const std::vector<std::string>& args, bool force, std::ostre
                          kOwnershipQueryTimeout)
                 .get<protocol::OwnershipView>();
         const bool interactive = ::isatty(STDIN_FILENO) != 0;
-        if (!daemon_stop_may_proceed(view.live_supervisors, view.live_automation, force,
-                                        interactive, std::cin, out, err, record.id.value)) {
+        if (!daemon_stop_may_proceed(view.live_supervisors, view.live_automation,
+                                     hello.active_turns, force, cancel_turns, interactive,
+                                     std::cin, out, err, record.id.value)) {
             connection.close();
             return 1;
         }
         [[maybe_unused]] const nlohmann::json reply = connection.request(
-            protocol::method::kHostShutdown, {{"reason", "daemon_stop"}});
+            protocol::method::kHostShutdown,
+            {{"reason", "daemon_stop"}, {"force", force && cancel_turns}});
         connection.close();
+    } catch (const protocol::RpcException& stop_error) {
+        // The daemon answered and deliberately refused (live owners or a turn
+        // that started after our hello). Never escalate a refusal into a
+        // signal: that is exactly the path that silently cancelled a turn.
+        err << "ymh: cannot stop daemon: " << stop_error.what() << '\n';
+        if (stop_error.code() == protocol::code_value(protocol::AppCode::TurnsInFlight)) {
+            err << "ymh: pass --force --cancel-turns to stop it anyway (this cancels "
+                   "the in-flight turn(s))\n";
+        } else {
+            err << "ymh: inspect ownership with: ymh doctor --root " << record.id.value
+                << '\n';
+        }
+        return 1;
     } catch (const std::exception& stop_error) {
         if (!force) {
             err << "ymh: cannot stop daemon: " << stop_error.what() << '\n'
@@ -1317,8 +1333,18 @@ std::vector<std::string> daemon_override_flags(const CliInvocation& invocation) 
 }
 
 bool daemon_stop_may_proceed(std::size_t live_supervisors, std::size_t live_automation,
-                                bool force, bool interactive, std::istream& in, std::ostream& out,
-                                std::ostream& err, const std::string& workspace_label) {
+                             std::size_t active_turns, bool force, bool cancel_turns,
+                             bool interactive, std::istream& in, std::ostream& out,
+                             std::ostream& err, const std::string& workspace_label) {
+    if (active_turns > 0) {
+        if (!force || !cancel_turns) {
+            err << "ymh: " << active_turns
+                << " turn(s) in flight; stopping the daemon will cancel them\n"
+                << "ymh: pass --force --cancel-turns to confirm\n";
+            return false;
+        }
+        out << "cancelling " << active_turns << " turn(s) in flight\n";
+    }
     if (live_supervisors + live_automation == 0) {
         return true;
     }
@@ -1494,6 +1520,9 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
                             "Project path, title, or project id (default: cwd)");
     daemon_stop->add_flag("--force", daemon_stop_force,
                           "Stop live owners and escalate a wedged daemon (SIGTERM/SIGKILL)");
+    bool daemon_stop_cancel_turns = false;
+    daemon_stop->add_flag("--cancel-turns", daemon_stop_cancel_turns,
+                          "Confirm cancelling in-flight turns (requires --force)");
 
     CLI::App* doctor = app.add_subcommand("doctor", "Diagnose daemon ownership integrity");
     add_common(*doctor, invocation);
@@ -1575,6 +1604,7 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
                 invocation.daemon_args.push_back(daemon_stop_target);
             }
             invocation.daemon_force = daemon_stop_force;
+            invocation.daemon_cancel_turns = daemon_stop_cancel_turns;
         }
         return invocation;
     }
@@ -1755,7 +1785,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             }
             if (!invocation.daemon_args.empty() && invocation.daemon_args[0] == "stop") {
                 return run_daemon_stop(invocation.daemon_args, invocation.daemon_force,
-                                          out, err);
+                                       invocation.daemon_cancel_turns, out, err);
             }
             return run_workspace_command(invocation.daemon_args, out, err);
 

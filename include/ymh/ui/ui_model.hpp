@@ -964,6 +964,15 @@ struct UiModel {
     ModelPickerModel                      model_picker;
     // 81-D2: the full-screen dashboard snapshot (81-D1).
     DashboardModel                        dashboard;
+    // When the active workspace is evicted because its daemon stopped, the
+    // model keeps the user here instead of promoting an unrelated workspace.
+    // Enter restarts this workspace (and resumes `session` when known).
+    struct StoppedWorkspace {
+        WorkspaceId id;
+        std::string label;
+        SessionId   session;
+    };
+    std::optional<StoppedWorkspace>       stoppedWorkspace;
     // 79-D6: the `/rewind` turn-picker overlay.
     RewindOverlayModel                    rewind;
     // 80-D9: the second-step action menu.
@@ -1046,9 +1055,11 @@ struct UiModel {
     void            pushNotice(std::string text);
 
     // 22 §3.5 (S1): removes a workspace and its sessions, repairs
-    // `activeWorkspaceId` by the §3.5 step 4 promotion rule, and re-snapshots a
-    // Live switcher whose cursor targeted it.
-    void            eraseWorkspace(const WorkspaceId& workspace);
+    // `activeWorkspaceId` by the §3.5 step 4 promotion rule when
+    // `promote_active` is true (the default), and re-snapshots a Live switcher
+    // whose cursor targeted it. When the active workspace's daemon stopped the
+    // supervisor passes false so a different project is never focused silently.
+    void            eraseWorkspace(const WorkspaceId& workspace, bool promote_active = true);
 
     // 81-D2: opens the full-screen dashboard over the available Live
     // projection. Saves the outgoing mode into `dashboard.prev_mode`, then sets

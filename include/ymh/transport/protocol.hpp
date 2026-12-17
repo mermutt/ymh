@@ -208,6 +208,9 @@ enum class AppCode : int {
     // 80-D8/CP-F14: the checkpoint index cannot be opened or read (an I/O
     // error). A corrupt/unknown-version index loads as empty, not this code.
     CheckpointUnavailable      = -32022,
+    // 16 §4.4: an administrative `daemon_stop` shutdown was refused because
+    // one or more turns are in flight and the request did not carry `force`.
+    TurnsInFlight              = -32023,
 };
 
 [[nodiscard]] constexpr int code_value(RpcCode code) noexcept {

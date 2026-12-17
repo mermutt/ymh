@@ -51,6 +51,7 @@ struct CliInvocation {
     bool        verbose = false;
     bool        version_requested = false;
     bool        daemon_force = false;   // `daemon stop --force`
+    bool        daemon_cancel_turns = false;  // `daemon stop --cancel-turns`
     std::size_t daemon_lines = 200;     // `daemon log --lines` (0 => all)
     std::vector<std::string> daemon_args;
 
@@ -76,15 +77,18 @@ struct CliInvocation {
 // 16 §4.6 step 3: the `ymh daemon stop` confirmation contract. Returns true
 // when the stop may proceed: no live owners, or `--force`, or an interactive
 // "yes". `interactive` is false when stdin is not a terminal (scripted use); a
-// stop with live owners is then declined unless `force`. Prints the in-use
-// notice/prompt to `out` and a refusal hint to `err`. Pure I/O (no transport),
-// so the CLI decision is unit-testable; `run_daemon_stop` is its only
-// production caller.
+// stop with live owners is then declined unless `force`. In-flight turns are
+// always refused unless BOTH `--force --cancel-turns` are passed, because
+// stopping otherwise silently cancels them. Prints the in-use notice/prompt to
+// `out` and a refusal hint to `err`. Pure I/O (no transport), so the CLI
+// decision is unit-testable; `run_daemon_stop` is its only production caller.
 [[nodiscard]] bool daemon_stop_may_proceed(std::size_t live_supervisors,
-                                              std::size_t live_automation, bool force,
-                                              bool interactive, std::istream& in,
-                                              std::ostream& out, std::ostream& err,
-                                              const std::string& workspace_label);
+                                           std::size_t live_automation,
+                                           std::size_t active_turns, bool force,
+                                           bool cancel_turns, bool interactive,
+                                           std::istream& in, std::ostream& out,
+                                           std::ostream& err,
+                                           const std::string& workspace_label);
 
 // 52 review (2B): the CLI provider/model selectors present on `invocation`, in
 // flag order. The live-daemon `run` path owns its provider config and cannot

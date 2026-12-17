@@ -446,6 +446,34 @@ TEST(Dashboard, ExplicitDaemonStopSuppressesWatchedAutoRespawn) {
     EXPECT_EQ(fixture.harness->ensure_call_count(fixture.workspace), before);
 }
 
+TEST(Dashboard, StoppedActiveWorkspaceIsNotReplacedByAnotherProject) {
+    DashboardFixture fixture("ymh-dashboard-stopped-active");
+    std::filesystem::create_directories(fixture.root.path() / "ws2");
+    const WorkspaceRecord other =
+        fixture.registry->registerWorkspace(fixture.root.path() / "ws2", "other");
+    fixture.harness->seed_workspace(live_workspace(other.id, "other"));
+
+    fixture.harness->evict_dead_workspaces({other.id});
+    drain_fully(*fixture.harness);
+
+    const UiModel& model = fixture.harness->model();
+    EXPECT_TRUE(model.activeWorkspaceId.value.empty());
+    ASSERT_TRUE(model.stoppedWorkspace.has_value());
+    EXPECT_EQ(model.stoppedWorkspace->id, fixture.workspace);
+    EXPECT_EQ(model.stoppedWorkspace->session, DashboardFixture::kS1);
+    ASSERT_FALSE(model.notices.empty());
+    EXPECT_NE(model.notices.back().text.find("press Enter to restart it"), std::string::npos);
+    // The unrelated project must not acquire a session or focus.
+    EXPECT_TRUE(model.workspaces.at(other.id).activeSessionId().value.empty());
+
+    const std::size_t before = fixture.harness->ensure_call_count(fixture.workspace);
+    ASSERT_TRUE(fixture.harness->dispatch_event(ftxui::Event::Return));
+    drain_fully(*fixture.harness);
+    EXPECT_EQ(fixture.harness->model().activeWorkspaceId, fixture.workspace);
+    EXPECT_FALSE(fixture.harness->model().stoppedWorkspace.has_value());
+    EXPECT_GT(fixture.harness->ensure_call_count(fixture.workspace), before);
+}
+
 TEST(Dashboard, TypeToSearchFiltersAndEscClears) {
     DashboardFixture fixture("ymh-dashboard-filter");
 
