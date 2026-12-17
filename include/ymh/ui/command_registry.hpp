@@ -69,6 +69,9 @@ struct CommandContext {
     // `/image [<path>|clear]`: the supervisor validates and stages the file for
     // the focused session; staged images ride that session's next prompt.
     std::function<void(const std::string&)> image;
+    // `/copy [last|all|selection]`: writes transcript text to the clipboard
+    // via OSC 52 (and records it for the explicit copy key).
+    std::function<void(const std::string&)> copy;
 };
 
 // 20 §6.1: the non-static, callable-from-supervisor form of the file-local

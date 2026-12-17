@@ -226,6 +226,13 @@ CommandRegistry CommandRegistry::builtin() {
             }
         }});
     registry.add(Command{
+        "copy", "copy the last reply to the clipboard (/copy all, /copy selection)",
+        [](CommandContext& context, const std::string& args) {
+            if (context.copy) {
+                context.copy(args);
+            }
+        }});
+    registry.add(Command{
         "skills", "list available skills",
         [](CommandContext& context, const std::string& args) {
             if (context.skills) {

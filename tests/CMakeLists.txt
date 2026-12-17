@@ -39,6 +39,7 @@ add_executable(ymh_file_store_tests
     command_registry_test.cpp
     dashboard_test.cpp
     composer_text_test.cpp
+    ui_scroll_clipboard_test.cpp
     project_store_test.cpp
 )
 

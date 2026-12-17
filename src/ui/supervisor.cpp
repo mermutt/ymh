@@ -35,6 +35,9 @@
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/event.hpp>
 #include <ftxui/component/screen_interactive.hpp>
+#include <ftxui/dom/node.hpp>
+#include <ftxui/dom/selection.hpp>
+#include <ftxui/screen/screen.hpp>
 #include <unistd.h>
 
 #include <nlohmann/json.hpp>
@@ -91,6 +94,7 @@ constexpr std::chrono::milliseconds kModalTailWindow{25};
 constexpr std::chrono::milliseconds kExitQueryMargin{500};
 constexpr std::chrono::milliseconds kOwnershipRetryInterval{100};
 constexpr int kContextScrollPage = 6;
+constexpr int kWheelScrollLines = 3;
 // `@` completion is a cached, bounded workspace walk. Heavy generated trees are
 // skipped so the first mention cannot stall the composer on a large checkout.
 constexpr std::size_t kMentionIndexLimit = 20'000;
@@ -310,6 +314,29 @@ bool is_shift_up(const ftxui::Event& event) {
 
 bool is_shift_down(const ftxui::Event& event) {
     return event.input() == "\x1b[1;2B";
+}
+
+bool is_ctrl_up(const ftxui::Event& event) {
+    return event == ftxui::Event::ArrowUpCtrl || event.input() == "\x1b[1;5A";
+}
+
+bool is_ctrl_down(const ftxui::Event& event) {
+    return event == ftxui::Event::ArrowDownCtrl || event.input() == "\x1b[1;5B";
+}
+
+bool is_paste_key(const ftxui::Event& event) {
+    // Ctrl+V and Shift+Insert are the common "paste" keys. Some terminals encode
+    // Ctrl+Shift+V through the CSI-u keyboard protocol instead of handling it
+    // themselves.
+    return event == ftxui::Event::CtrlV || event.input() == "\x1b[2;2~" ||
+           event.input() == "\x1b[118;6u" || event.input() == "\x1b[86;6u" ||
+           event.input() == "\x1b[118;5u" || event.input() == "\x1b[86;5u";
+}
+
+bool is_copy_key(const ftxui::Event& event) {
+    // Only the CSI-u forms of Ctrl+Shift+C reach the application; terminals
+    // that intercept the chord copy their own selection instead.
+    return event.input() == "\x1b[99;6u" || event.input() == "\x1b[67;6u";
 }
 
 // 60-D3: the xterm modifier encoding for Shift+PageUp/PageDown. FTXUI's parser
@@ -3799,6 +3826,94 @@ private:
         return result;
     }
 
+    // `/copy [last|all|selection]`: copy transcript text through OSC 52. The
+    // transcript comes from the in-memory model so it also works for a live
+    // streaming reply; `selection` reuses the last mouse selection (or the
+    // current FTXUI selection when one is still rendered).
+    void copy_command(const std::string& args) {
+        SessionUiState* state = active();
+        if (state == nullptr) {
+            state = model_.workspaces.empty() ? &model_.pendingComposer
+                                              : model_.ensureActiveSession();
+        }
+        if (state == nullptr) {
+            model_.pushNotice("copy: no active session");
+            model_.dirty.markAggregate();
+            return;
+        }
+        const std::string mode = ascii_lower(trim_command_arg(args));
+        std::string       text;
+        std::string       label;
+        if (mode.empty() || mode == "last") {
+            for (auto it = state->conversation.entries.rbegin();
+                 it != state->conversation.entries.rend(); ++it) {
+                if (it->role == ConversationRole::Assistant && !it->text.empty()) {
+                    text = it->text;
+                    break;
+                }
+            }
+            label = "last reply";
+        } else if (mode == "all") {
+            for (const ConversationEntry& entry : state->conversation.entries) {
+                if (entry.text.empty()) {
+                    continue;
+                }
+                if (!text.empty()) {
+                    text += "\n\n";
+                }
+                switch (entry.role) {
+                    case ConversationRole::User:
+                        text += "User:\n";
+                        break;
+                    case ConversationRole::Assistant:
+                        text += "Assistant:\n";
+                        break;
+                    case ConversationRole::Tool:
+                        text += "Tool" +
+                                (entry.tool_name.empty() ? std::string{}
+                                                         : " " + entry.tool_name) +
+                                ":\n";
+                        break;
+                    case ConversationRole::System:
+                    case ConversationRole::Notice:
+                    case ConversationRole::TurnError:
+                        text += "System:\n";
+                        break;
+                    case ConversationRole::Context:
+                        text += "Context:\n";
+                        break;
+                    case ConversationRole::Reasoning:
+                        text += "Reasoning:\n";
+                        break;
+                }
+                text += entry.text;
+            }
+            label = "transcript";
+        } else if (mode == "selection") {
+            if (screen_ != nullptr) {
+                text = screen_->GetSelection();
+            }
+            if (text.empty()) {
+                text = last_selection_text_;
+            }
+            label = "selection";
+        } else {
+            append_system_entry(model_, *state, "usage: /copy [last|all|selection]");
+            return;
+        }
+        if (text.empty()) {
+            append_system_entry(model_, *state, "copy: nothing to copy");
+            return;
+        }
+        if (!copy_to_clipboard(text)) {
+            append_system_entry(model_, *state, "copy: clipboard unavailable");
+            return;
+        }
+        append_system_entry(model_, *state,
+                            "copied " + label + " (" + std::to_string(text.size()) +
+                                " bytes)");
+    }
+
     SessionUiState* active_session_of(const WorkspaceId& id) {
         const auto it = model_.workspaces.find(id);
         if (it == model_.workspaces.end()) {
@@ -4424,6 +4539,7 @@ private:
         context.handoff = [this](const std::string& args) { request_handoff(args); };
         context.sandbox = [this](const std::string& args) { request_sandbox(args); };
         context.image   = [this](const std::string& args) { image_command(args); };
+        context.copy    = [this](const std::string& args) { copy_command(args); };
         return registry_.dispatch(line, context);
     }
 
@@ -4723,6 +4839,122 @@ private:
         }
         state->scroll.toBottom();
         model_.dirty.mark(state->id, UiDirtyFlag::Conversation);
+    }
+
+    // Copies text through OSC 52 on the active terminal. The `last_selection_`
+    // cache stays useful even when no screen is attached (harness/tests).
+    bool copy_to_clipboard(std::string_view text) {
+        if (text.empty()) {
+            return false;
+        }
+        bool copied = false;
+        if (terminal_ == nullptr) {
+            return false;
+        }
+        copied = terminal_->copyToClipboard(text);
+        if (copy_to_system_clipboard(text)) {
+            copied = true;
+        }
+        return copied;
+    }
+
+    std::string selection_text(int start_x, int start_y, int end_x, int end_y) {
+        if (!last_rendered_ui_ || last_rendered_size_.width <= 0 ||
+            last_rendered_size_.height <= 0) {
+            return {};
+        }
+        ftxui::Selection selection(start_x, start_y, end_x, end_y);
+        ftxui::Screen    screen(last_rendered_size_.width, last_rendered_size_.height);
+        ftxui::Render(screen, last_rendered_ui_.get(), selection);
+        return selection.GetParts();
+    }
+
+    void handle_mouse_selection(ftxui::Event& event) {
+        if (!event.is_mouse()) {
+            return;
+        }
+        const ftxui::Mouse mouse = event.mouse();
+        if (mouse.button != ftxui::Mouse::Left) {
+            return;
+        }
+        if (mouse.motion == ftxui::Mouse::Pressed) {
+            mouse_selection_active_ = true;
+            mouse_selection_start_x_ = mouse.x;
+            mouse_selection_start_y_ = mouse.y;
+            mouse_selection_end_x_   = mouse.x;
+            mouse_selection_end_y_   = mouse.y;
+            return;
+        }
+        if (!mouse_selection_active_) {
+            return;
+        }
+        if (mouse.motion == ftxui::Mouse::Moved) {
+            mouse_selection_end_x_ = mouse.x;
+            mouse_selection_end_y_ = mouse.y;
+            return;
+        }
+        if (mouse.motion == ftxui::Mouse::Released) {
+            mouse_selection_active_ = false;
+            mouse_selection_end_x_  = mouse.x;
+            mouse_selection_end_y_  = mouse.y;
+            if (mouse_selection_start_x_ == mouse_selection_end_x_ &&
+                mouse_selection_start_y_ == mouse_selection_end_y_) {
+                return;
+            }
+            std::string text = selection_text(
+                mouse_selection_start_x_, mouse_selection_start_y_,
+                mouse_selection_end_x_, mouse_selection_end_y_);
+            if (text.empty()) {
+                return;
+            }
+            last_selection_text_ = text;
+            (void)copy_to_clipboard(text);
+        }
+    }
+
+    bool handle_wheel_event(ftxui::Event& event) {
+        if (!event.is_mouse()) {
+            return false;
+        }
+        const ftxui::Mouse mouse = event.mouse();
+        if (mouse.button != ftxui::Mouse::WheelUp &&
+            mouse.button != ftxui::Mouse::WheelDown) {
+            return false;
+        }
+        const ftxui::Event arrow = mouse.button == ftxui::Mouse::WheelUp
+                                       ? ftxui::Event::ArrowUp
+                                       : ftxui::Event::ArrowDown;
+        if (model_.exitConfirm.open || model_.dialog.open) {
+            return true;
+        }
+        if (model_.mode == UiMode::Context && model_.context.open) {
+            const int delta = mouse.button == ftxui::Mouse::WheelUp
+                                  ? -kWheelScrollLines
+                                  : kWheelScrollLines;
+            model_.context.scroll = std::max(0, model_.context.scroll + delta);
+            model_.dirty.markAggregate();
+            return true;
+        }
+        if (model_.mode == UiMode::Switcher) {
+            return handle_switcher(arrow);
+        }
+        if (model_.mode == UiMode::ModelPicker && model_.model_picker.visible) {
+            return handle_model_picker(arrow);
+        }
+        if (model_.mode == UiMode::Rewind) {
+            return handle_rewind(arrow);
+        }
+        if (model_.mode == UiMode::RewindAction) {
+            return handle_rewind_action(arrow);
+        }
+        if (model_.mode == UiMode::Dashboard) {
+            return handle_dashboard(arrow);
+        }
+        const bool up = mouse.button == ftxui::Mouse::WheelUp;
+        for (int line = 0; line < kWheelScrollLines; ++line) {
+            scroll_by(up, false);
+        }
+        return true;
     }
 
     void toggle_folds() {
@@ -5779,6 +6011,17 @@ private:
             paste_last_event_at_ = options_.monotonic_clock();
             return true;
         }
+        if (!paste_active_ && is_paste_key(event)) {
+            if (std::optional<std::string> text = read_system_clipboard();
+                text.has_value()) {
+                insert_pasted_text(std::move(*text));
+            } else {
+                model_.pushNotice(
+                    "paste: use terminal paste (Ctrl+Shift+V / Cmd+V)");
+                model_.dirty.markAggregate();
+            }
+            return true;
+        }
         if (!paste_active_) {
             return false;
         }
@@ -5818,6 +6061,13 @@ private:
     void flush_paste() {
         std::string text = std::move(paste_buffer_);
         paste_buffer_.clear();
+        if (text.empty()) {
+            return;
+        }
+        insert_pasted_text(std::move(text));
+    }
+
+    void insert_pasted_text(std::string text) {
         if (text.empty() || !model_.subagent_path.empty()) {
             return;
         }
@@ -5866,6 +6116,9 @@ private:
             drain();
             return true;
         }
+        if (handle_wheel_event(event)) {
+            return true;
+        }
         if (model_.exitConfirm.open) {
             return handle_exit_confirm(event);
         }
@@ -5895,6 +6148,10 @@ private:
         // reaches `handle_dashboard` while it is the top focus owner.
         if (model_.mode == UiMode::Dashboard) {
             return handle_dashboard(event);
+        }
+        if (event.is_mouse()) {
+            handle_mouse_selection(event);
+            return false;
         }
         // 58-E6: Ctrl+C is suppressed while a child is viewed (it must never
         // cancel the parent turn).
@@ -5936,6 +6193,28 @@ private:
         }
         if (event == ftxui::Event::PageDown) {
             scroll_by(false, true);
+            return true;
+        }
+        if (is_ctrl_up(event)) {
+            scroll_by(true, false);
+            return true;
+        }
+        if (is_ctrl_down(event)) {
+            scroll_by(false, false);
+            return true;
+        }
+        if (is_copy_key(event)) {
+            std::string text;
+            if (screen_ != nullptr) {
+                text = screen_->GetSelection();
+            }
+            if (text.empty()) {
+                text = last_selection_text_;
+            }
+            if (!text.empty()) {
+                last_selection_text_ = text;
+                (void)copy_to_clipboard(text);
+            }
             return true;
         }
         if (is_ctrl_home(event)) {
@@ -5980,6 +6259,8 @@ private:
             const TerminalSize size{screen.dimx(), screen.dimy()};
             composer_terminal_width_ = size.width;
             auto ui = build_ui(model_, size, theme, &scroll_metrics_);
+            last_rendered_ui_   = ui;
+            last_rendered_size_ = size;
             if (SessionUiState* target = viewed()) {
                 target->scroll.observeGeometry(scroll_metrics_.content_rows,
                                                scroll_metrics_.viewport_rows);
@@ -6059,6 +6340,16 @@ private:
     // 60-D10/D13: the viewed transcript's last-measured content/viewport rows,
     // filled by `build_ui` and applied to `viewed()->scroll` in the same frame.
     TranscriptMetrics scroll_metrics_;
+    // Last built FTXUI tree/size, retained so a mouse selection can be extracted
+    // without waiting for the next draw.
+    ftxui::Element   last_rendered_ui_;
+    TerminalSize     last_rendered_size_{};
+    bool             mouse_selection_active_ = false;
+    int              mouse_selection_start_x_ = 0;
+    int              mouse_selection_start_y_ = 0;
+    int              mouse_selection_end_x_ = 0;
+    int              mouse_selection_end_y_ = 0;
+    std::string      last_selection_text_;
     UiEventAdapter adapter_;
     // 48-D2 test seam: counts `cancelActive()` invocations so the Esc-Esc
     // integration test can assert exactly one cancel is submitted. Inert in
@@ -6504,6 +6795,15 @@ public:
         if (key == "ctrl-o") {
             return app_.handle_event(ftxui::Event::CtrlO);
         }
+        if (key == "ctrl-up") {
+            return app_.handle_event(ftxui::Event::ArrowUpCtrl);
+        }
+        if (key == "ctrl-down") {
+            return app_.handle_event(ftxui::Event::ArrowDownCtrl);
+        }
+        if (key == "ctrl-v") {
+            return app_.handle_event(ftxui::Event::CtrlV);
+        }
         if (key == "page-up") {
             return app_.handle_event(ftxui::Event::PageUp);
         }
@@ -6527,6 +6827,13 @@ public:
         }
         if (key == "shift-page-down") {
             return app_.handle_event(ftxui::Event::Special("\x1b[6;2~"));
+        }
+        if (key == "wheel-up" || key == "wheel-down") {
+            ftxui::Mouse mouse;
+            mouse.button = key == "wheel-up" ? ftxui::Mouse::WheelUp
+                                             : ftxui::Mouse::WheelDown;
+            mouse.motion = ftxui::Mouse::Pressed;
+            return app_.handle_event(ftxui::Event::Mouse("", mouse));
         }
         if (key == "ctrl-p") {
             return app_.handle_event(ftxui::Event::CtrlP);

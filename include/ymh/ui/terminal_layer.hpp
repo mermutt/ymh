@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <termios.h>
 
@@ -74,6 +75,21 @@ inline constexpr std::string_view kBracketedPasteDisable = "\x1b[?2004l";
 // written. `fd < 0` is a no-op returning `false`.
 [[nodiscard]] bool write_bracketed_paste(bool enabled, int out_fd) noexcept;
 
+// Clipboard support. Copy uses the OSC 52 terminal sequence (works over SSH
+// and inside tmux when the outer terminal allows it). `osc52_sequence` encodes
+// `text` as base64 and returns the complete `ESC ] 52 ; c ; ... ST` sequence;
+// `write_clipboard` writes it to `out_fd`, looping over partial writes.
+[[nodiscard]] std::string base64_encode(std::string_view input);
+[[nodiscard]] std::string osc52_sequence(std::string_view text);
+[[nodiscard]] bool write_clipboard(std::string_view text, int out_fd) noexcept;
+[[nodiscard]] bool copy_to_system_clipboard(std::string_view text);
+
+// Best-effort system clipboard read for Ctrl+V / Shift+Insert when the
+// terminal does not deliver a bracketed paste. Tries `pbpaste`, `wl-paste`,
+// `xclip`, then `xsel`; returns nullopt when no tool/display is available or
+// the command fails/times out. Never invokes a shell.
+[[nodiscard]] std::optional<std::string> read_system_clipboard();
+
 class TerminalLayer;
 
 // 66-D9: RAII suspension of DECSET 2004 for the window a subprocess that cannot
@@ -127,6 +143,9 @@ public:
     // Writes one BEL to `out_fd_` when it is a tty. Used by the UI on a live
     // Notification event; never called from a tool (the daemon has no tty).
     [[nodiscard]] bool ringBell() noexcept;
+
+    // Copies `text` to the clipboard with OSC 52 on the output fd.
+    [[nodiscard]] bool copyToClipboard(std::string_view text) noexcept;
 
     [[nodiscard]] TerminalSize size() const;
     [[nodiscard]] TerminalCapabilities capabilities() const;
