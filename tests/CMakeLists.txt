@@ -42,6 +42,7 @@ add_executable(ymh_file_store_tests
     ui_scroll_clipboard_test.cpp
     project_store_test.cpp
     daemon_stop_test.cpp
+    prompt_history_test.cpp
 )
 
 target_include_directories(ymh_file_store_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

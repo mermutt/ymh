@@ -40,6 +40,7 @@
 #include <ftxui/screen/screen.hpp>
 #include <unistd.h>
 
+#include <fcntl.h>
 #include <nlohmann/json.hpp>
 
 #include "ymh/agent/message.hpp"
@@ -101,6 +102,86 @@ constexpr std::size_t kMentionIndexLimit = 20'000;
 constexpr std::size_t kMentionHintLimit  = 8;
 constexpr std::chrono::milliseconds kUserShellTimeout{120'000};
 constexpr std::size_t kUserShellOutputLimit = 8u * 1024u;
+
+// Prompt history is shared across every session and workspace and persists in
+// the global ymh store, so ArrowUp/ArrowDown keep reaching old prompts after a
+// restart or `/new`. One JSON string per line keeps multi-line prompts intact.
+std::filesystem::path prompt_history_path() {
+    try {
+        return global_project_root() / "prompt_history.jsonl";
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
+std::vector<std::string> load_prompt_history() {
+    std::vector<std::string> lines;
+    const std::filesystem::path path = prompt_history_path();
+    if (path.empty()) {
+        return lines;
+    }
+    std::ifstream input{path, std::ios::binary};
+    if (!input) {
+        return lines;
+    }
+    std::string raw;
+    while (std::getline(input, raw)) {
+        if (raw.empty()) {
+            continue;
+        }
+        try {
+            const nlohmann::json parsed = nlohmann::json::parse(raw);
+            if (!parsed.is_string()) {
+                continue;
+            }
+            std::string text = parsed.get<std::string>();
+            if (!text.empty()) {
+                lines.push_back(std::move(text));
+            }
+        } catch (const nlohmann::json::exception&) {
+            // Ignore a corrupt/truncated line rather than losing the rest.
+        }
+    }
+    return lines;
+}
+
+void persist_prompt_history_line(const std::string& line) {
+    if (line.empty()) {
+        return;
+    }
+    const std::filesystem::path path = prompt_history_path();
+    if (path.empty()) {
+        return;
+    }
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    if (error) {
+        return;
+    }
+    std::filesystem::permissions(path.parent_path(), std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::replace, error);
+    const std::string body = nlohmann::json(line).dump() + "\n";
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        return;
+    }
+    std::size_t offset = 0;
+    while (offset < body.size()) {
+        const ssize_t written =
+            ::write(fd, body.data() + offset, body.size() - offset);
+        if (written < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (written == 0) {
+            break;
+        }
+        offset += static_cast<std::size_t>(written);
+    }
+    (void)::close(fd);
+}
 
 struct MentionFile {
     std::string path;       // '/'-separated, workspace-relative
@@ -605,6 +686,10 @@ public:
     explicit SupervisorApp(SupervisorRunOptions options)
         : options_(std::move(options)), adapter_(model_), registry_(CommandRegistry::builtin()) {
         model_.aggregate.flash.enabled = true;
+        model_.onPromptHistoryAdded = [](const std::string& line) {
+            persist_prompt_history_line(line);
+        };
+        model_.restorePromptHistory(load_prompt_history());
     }
 
     ~SupervisorApp() override {
@@ -731,7 +816,7 @@ public:
             cwd = std::filesystem::current_path(error);
         }
 
-        state->input.push_history("!" + command);
+        model_.appendPromptHistory(state->id, "!" + command);
         state->input.draft.clear();
         state->input.cursor = 0;
         state->input.saved_draft.clear();
@@ -830,7 +915,7 @@ public:
             // registers; this path must NOT call `attach_workspace` here (a
             // pre-spawn attach would poison `connections_`).
             SessionUiState* composer = &model_.pendingComposer;
-            composer->input.push_history(text);
+            model_.appendPromptHistory(SessionId{}, text);
             composer->input.draft.clear();
             composer->input.cursor = 0;
             composer->input.saved_draft.clear();
@@ -851,7 +936,7 @@ public:
         }
         SessionUiState* state = model_.session(workspace->activeSessionId());
         if (state != nullptr) {
-            state->input.push_history(text);
+            model_.appendPromptHistory(state->id, text);
             state->input.draft.clear();
             state->input.cursor = 0;
             state->input.saved_draft.clear();
@@ -5680,7 +5765,7 @@ private:
                     return true;
                 case EnterAction::Dispatch:
                     if (dispatch_command(text)) {
-                        input.push_history(text);
+                        model_.appendPromptHistory(state->id, text);
                         input.draft.clear();
                         input.cursor = 0;
                         input.saved_draft.clear();

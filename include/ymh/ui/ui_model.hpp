@@ -945,6 +945,12 @@ struct UiModel {
     // `SupervisorApp::run()`; never focus-derived.
     std::string                           cwdWorkspacePath;
     std::map<SessionId, SessionUiState>   sessions;
+    // Prompt history is shared by every session (so `/new`, restarts, and
+    // session/workspace switches all reach old prompts). Each session's
+    // `InputModel` keeps a synchronized copy for arrow recall; the supervisor
+    // persists every new entry through `onPromptHistoryAdded`.
+    std::vector<std::string>               promptHistory;
+    std::function<void(const std::string&)> onPromptHistoryAdded;
     // 58-D2: the active session's subagent focus path (outermost first). Empty
     // == main agent. Scoped to the active workspace/session; cleared by
     // `focusWorkspace`/`focusSessionIn`/`focusSession` (E22).
@@ -1084,6 +1090,18 @@ struct UiModel {
 
     void apply(const UiEvent& event);
     void apply(const WorkspaceEvent& event);
+
+    // Restores the durable prompt history (called once by the supervisor before
+    // any session exists) and mirrors it into every composer.
+    void restorePromptHistory(std::vector<std::string> lines);
+    // Appends a submitted prompt/command to the shared history and persists it
+    // through `onPromptHistoryAdded`. `from_event` hydrates replayed/live
+    // `UserMessage` events without duplicating an entry already in history.
+    void appendPromptHistory(const SessionId& session_id, std::string line,
+                             bool from_event = false);
+    // Mirrors `promptHistory` into all materialized session inputs and the
+    // zero-workspace composer.
+    void syncPromptHistory();
 
     // RB-17: true iff any session holds a streaming Reasoning entry. The spinner
     // clock and the supervisor's repaint timer must tick only in this state.

@@ -1421,6 +1421,8 @@ SessionUiState& UiModel::ensureSessionIn(const WorkspaceId& workspace, const Ses
         SessionUiState state;
         state.id = id;
         state.workspace = workspace;
+        state.input.history = promptHistory;
+        state.input.history_pos = state.input.history.size();
         it = sessions.emplace(id, std::move(state)).first;
         ensureCellIn(workspace, id);
         return it->second;
@@ -1437,7 +1439,12 @@ SessionUiState& UiModel::ensureSessionIn(const WorkspaceId& workspace, const Ses
 }
 
 SessionUiState& UiModel::ensureSessionState(const WorkspaceId& workspace, const SessionId& id) {
-    SessionUiState& state = sessions[id];
+    const auto created = sessions.try_emplace(id);
+    SessionUiState& state = created.first->second;
+    if (created.second) {
+        state.input.history = promptHistory;
+        state.input.history_pos = state.input.history.size();
+    }
     if (state.id.value.empty()) {
         state.id = id;
     }
@@ -1445,6 +1452,51 @@ SessionUiState& UiModel::ensureSessionState(const WorkspaceId& workspace, const 
         state.workspace = workspace;
     }
     return state;
+}
+
+void UiModel::restorePromptHistory(std::vector<std::string> lines) {
+    promptHistory = std::move(lines);
+    syncPromptHistory();
+}
+
+void UiModel::syncPromptHistory() {
+    const auto sync = [this](InputModel& input) {
+        input.history = promptHistory;
+        input.history_pos = input.history.size();
+    };
+    for (auto& [id, state] : sessions) {
+        (void)id;
+        sync(state.input);
+    }
+    sync(pendingComposer.input);
+}
+
+void UiModel::appendPromptHistory(const SessionId& session_id, std::string line,
+                                  bool from_event) {
+    if (line.empty()) {
+        return;
+    }
+    if (from_event &&
+        std::find(promptHistory.begin(), promptHistory.end(), line) != promptHistory.end()) {
+        syncPromptHistory();
+        return;
+    }
+    if (!promptHistory.empty() && promptHistory.back() == line) {
+        syncPromptHistory();
+    } else {
+        promptHistory.push_back(std::move(line));
+        if (onPromptHistoryAdded) {
+            onPromptHistoryAdded(promptHistory.back());
+        }
+        syncPromptHistory();
+    }
+    if (!session_id.value.empty()) {
+        if (SessionUiState* state = session(session_id); state != nullptr) {
+            state->input.saved_draft.clear();
+        }
+    } else {
+        pendingComposer.input.saved_draft.clear();
+    }
 }
 
 SessionUiState& UiModel::ensureSubagentState(const WorkspaceId& workspace, const SessionId& id) {
@@ -1825,7 +1877,7 @@ void UiModel::apply(const UiEvent& event) {
                     entry.source = e.source;
                     state.conversation.entries.push_back(std::move(entry));
                     if (e.source.kind == MessageSource::Kind::User) {
-                        state.input.push_history(e.text);
+                        appendPromptHistory(e.session, e.text, /*from_event=*/true);
                     }
                     dirty.mark(e.session, UiDirtyFlag::Conversation);
                 }
