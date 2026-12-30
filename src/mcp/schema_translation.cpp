@@ -29,6 +29,40 @@ bool is_allowed_scalar(const nlohmann::json& value) {
     return value.is_string() || value.is_number() || value.is_boolean();
 }
 
+bool collect_schema_types(const nlohmann::json& node, std::vector<std::string>& types) {
+    static constexpr std::string_view kTypes[] = {"object", "string", "integer",
+                                                  "number", "boolean", "array"};
+    const auto valid_type = [](std::string_view type) {
+        return std::find(std::begin(kTypes), std::end(kTypes), type) != std::end(kTypes);
+    };
+    if (node.is_string()) {
+        const std::string type = node.get<std::string>();
+        if (!valid_type(type)) {
+            return false;
+        }
+        types.push_back(type);
+        return true;
+    }
+    if (!node.is_array() || node.empty()) {
+        return false;
+    }
+    for (const nlohmann::json& element : node) {
+        if (!element.is_string()) {
+            return false;
+        }
+        const std::string type = element.get<std::string>();
+        if (!valid_type(type)) {
+            return false;
+        }
+        types.push_back(type);
+    }
+    return true;
+}
+
+bool contains_type(const std::vector<std::string>& types, std::string_view type) {
+    return std::find(types.begin(), types.end(), type) != types.end();
+}
+
 std::string bounded(std::string value, std::size_t max_bytes) {
     if (value.size() > max_bytes) {
         value.resize(max_bytes);
@@ -55,17 +89,15 @@ bool translate_node(const nlohmann::json& in,
             return false;
         }
     }
-    if (!in.contains("type") || !in["type"].is_string()) {
+    if (!in.contains("type")) {
         return false;
     }
-    const std::string type = in["type"].get<std::string>();
-    static constexpr std::string_view kTypes[] = {"object", "string", "integer",
-                                                  "number", "boolean", "array"};
-    if (std::find(std::begin(kTypes), std::end(kTypes), type) == std::end(kTypes)) {
+    std::vector<std::string> types;
+    if (!collect_schema_types(in["type"], types)) {
         return false;
     }
     out = nlohmann::json::object();
-    out["type"] = type;
+    out["type"] = in["type"];
 
     if (in.contains("description") && in["description"].is_string()) {
         out["description"] =
@@ -89,7 +121,7 @@ bool translate_node(const nlohmann::json& in,
         out["default"] = in["default"];
     }
 
-    if (type == "object") {
+    if (contains_type(types, "object")) {
         if (in.contains("additionalProperties") && in["additionalProperties"] == true) {
             return false;
         }
@@ -128,7 +160,8 @@ bool translate_node(const nlohmann::json& in,
             }
             out["required"] = std::move(required);
         }
-    } else if (type == "array") {
+    }
+    if (contains_type(types, "array")) {
         if (!in.contains("items")) {
             return false;
         }
@@ -276,6 +309,32 @@ std::string project_mcp_content(const nlohmann::json& content,
         output += "\n```";
     }
     return output;
+}
+
+std::vector<ContentBlock> project_mcp_images(const nlohmann::json& content,
+                                             std::size_t max_encoded_bytes) {
+    std::vector<ContentBlock> images;
+    if (!content.is_array()) {
+        return images;
+    }
+    for (const nlohmann::json& block : content) {
+        if (!block.is_object() || block.value("type", std::string{}) != "image") {
+            continue;
+        }
+        const std::string mime =
+            block.value("mimeType", block.value("mime_type", std::string{}));
+        const std::string data = block.value("data", std::string{});
+        if (mime.rfind("image/", 0) != 0 || data.empty() ||
+            data.size() > max_encoded_bytes) {
+            continue;
+        }
+        ContentBlock image;
+        image.kind       = ContentBlockKind::Image;
+        image.media_type = mime;
+        image.data       = data;
+        images.push_back(std::move(image));
+    }
+    return images;
 }
 
 bool mcp_tool_allowed(const McpServerConfig& server, std::string_view remote_name) {

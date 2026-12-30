@@ -52,6 +52,7 @@ Task<ToolResult> McpTool::execute(const ToolContext& context,
                               context.cancellation())
                 .get();
         result.output = project_mcp_content(call.content, call.structured_content);
+        result.images = project_mcp_images(call.content, result_max_bytes_);
         if (call.is_error) {
             result.outcome = payload::ToolOutcome::Error;
             result.error = std::string{to_string(McpErrorCode::ServerError)};

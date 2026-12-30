@@ -44,6 +44,7 @@ add_executable(ymh_file_store_tests
     daemon_stop_test.cpp
     prompt_history_test.cpp
     mcp_http_transport_test.cpp
+    mcp_browser_compat_test.cpp
 )
 
 target_include_directories(ymh_file_store_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

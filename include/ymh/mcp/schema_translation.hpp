@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "ymh/agent/message.hpp"
 #include "ymh/mcp/mcp_types.hpp"
 #include "ymh/tools/tool.hpp"
 
@@ -35,6 +36,14 @@ namespace ymh {
 // Binary blocks become typed placeholders; base64 is never materialized.
 [[nodiscard]] std::string project_mcp_content(const nlohmann::json& content,
                                               const std::optional<nlohmann::json>& structured);
+
+// Extract MCP `content[]` image blocks (base64 `data` + `mimeType`) as
+// conversation image blocks. Blocks that are malformed or whose encoded data
+// exceeds `max_encoded_bytes` are skipped; the call's text projection still
+// carries their typed placeholders.
+[[nodiscard]] std::vector<ContentBlock> project_mcp_images(
+    const nlohmann::json& content,
+    std::size_t max_encoded_bytes);
 
 // `allowed_tools`/`denied_tools` filtering against the RAW remote name (§4.1).
 // Deny wins over allow; an empty allow list admits everything.

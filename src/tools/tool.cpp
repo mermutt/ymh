@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ymh {
 namespace {
@@ -37,6 +38,41 @@ bool is_scalar(const nlohmann::json& value) {
     return value.is_string() || value.is_number() || value.is_boolean();
 }
 
+bool collect_schema_types(const nlohmann::json& node, std::vector<std::string>& types) {
+    const auto valid_type = [](std::string_view type) {
+        static const std::string_view allowed[] = {"object", "string", "integer",
+                                                   "number", "boolean", "array"};
+        return std::find(std::begin(allowed), std::end(allowed), type) !=
+               std::end(allowed);
+    };
+    if (node.is_string()) {
+        const std::string type = node.get<std::string>();
+        if (!valid_type(type)) {
+            return false;
+        }
+        types.push_back(type);
+        return true;
+    }
+    if (!node.is_array() || node.empty()) {
+        return false;
+    }
+    for (const auto& element : node) {
+        if (!element.is_string()) {
+            return false;
+        }
+        const std::string type = element.get<std::string>();
+        if (!valid_type(type)) {
+            return false;
+        }
+        types.push_back(type);
+    }
+    return true;
+}
+
+bool contains_type(const std::vector<std::string>& types, std::string_view type) {
+    return std::find(types.begin(), types.end(), type) != types.end();
+}
+
 void validate_subschema(const nlohmann::json& schema) {
     if (!schema.is_object()) {
         throw ToolRegistryError{ToolRegistryErrorCode::InvalidSchema,
@@ -49,17 +85,14 @@ void validate_subschema(const nlohmann::json& schema) {
                                     "unsupported schema keyword: " + key};
         }
     }
-    if (!schema.contains("type") || !schema["type"].is_string()) {
+    if (!schema.contains("type")) {
         throw ToolRegistryError{ToolRegistryErrorCode::InvalidSchema,
-                                "subschema requires a string type"};
+                                "subschema requires a string or array type"};
     }
-    const std::string type = schema["type"].get<std::string>();
-    static const std::string_view allowed[] = {"object", "string", "integer",
-                                               "number", "boolean", "array"};
-    if (std::find(std::begin(allowed), std::end(allowed), type) ==
-        std::end(allowed)) {
+    std::vector<std::string> types;
+    if (!collect_schema_types(schema["type"], types)) {
         throw ToolRegistryError{ToolRegistryErrorCode::InvalidSchema,
-                                "unsupported schema type: " + type};
+                                "unsupported schema type"};
     }
     if (schema.contains("enum")) {
         if (!schema["enum"].is_array()) {
@@ -77,7 +110,7 @@ void validate_subschema(const nlohmann::json& schema) {
         throw ToolRegistryError{ToolRegistryErrorCode::InvalidSchema,
                                 "default must be a scalar"};
     }
-    if (type == "object") {
+    if (contains_type(types, "object")) {
         if (!schema.contains("additionalProperties") ||
             schema["additionalProperties"] != false) {
             throw ToolRegistryError{ToolRegistryErrorCode::InvalidSchema,
@@ -92,7 +125,7 @@ void validate_subschema(const nlohmann::json& schema) {
             validate_subschema(sub);
         }
     }
-    if (type == "array") {
+    if (contains_type(types, "array")) {
         if (!schema.contains("items")) {
             throw ToolRegistryError{ToolRegistryErrorCode::InvalidSchema,
                                     "array schemas require items"};
@@ -131,27 +164,36 @@ bool object_matches(const nlohmann::json& schema, const nlohmann::json& value) {
 }
 
 bool value_matches(const nlohmann::json& schema, const nlohmann::json& value) {
-    const std::string type = schema.at("type").get<std::string>();
+    std::vector<std::string> types;
+    if (!collect_schema_types(schema.at("type"), types)) {
+        return false;
+    }
     bool matches = false;
-    if (type == "string") {
-        matches = value.is_string();
-    } else if (type == "integer") {
-        matches = value.is_number_integer();
-    } else if (type == "number") {
-        matches = value.is_number();
-    } else if (type == "boolean") {
-        matches = value.is_boolean();
-    } else if (type == "array") {
-        matches = value.is_array();
-        if (matches) {
-            for (const auto& item : value) {
-                if (!value_matches(schema.at("items"), item)) {
-                    return false;
+    for (const std::string& type : types) {
+        if (type == "string") {
+            matches = value.is_string();
+        } else if (type == "integer") {
+            matches = value.is_number_integer();
+        } else if (type == "number") {
+            matches = value.is_number();
+        } else if (type == "boolean") {
+            matches = value.is_boolean();
+        } else if (type == "array") {
+            matches = value.is_array();
+            if (matches) {
+                for (const auto& item : value) {
+                    if (!value_matches(schema.at("items"), item)) {
+                        matches = false;
+                        break;
+                    }
                 }
             }
+        } else if (type == "object") {
+            matches = object_matches(schema, value);
         }
-    } else if (type == "object") {
-        matches = object_matches(schema, value);
+        if (matches) {
+            break;
+        }
     }
     if (!matches) {
         return false;
