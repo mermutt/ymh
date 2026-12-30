@@ -969,6 +969,11 @@ long HttpSseMcpTransport::postMessage(
     const long timeout_ms = static_cast<long>(clamped_ms);
     const long connect_ms = std::min(timeout_ms, 15'000L);
     curl_easy_setopt(curl, CURLOPT_URL, config_.url.c_str());
+    // MCP Streamable HTTP works over HTTP/1.1; pinning it avoids spurious ALPN
+    // HTTP/2 negotiation failures from internal TLS terminators.
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+    char curl_error_buffer[CURL_ERROR_SIZE] = {};
+    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curl_error_buffer);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.data());
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));
@@ -1019,8 +1024,15 @@ long HttpSseMcpTransport::postMessage(
     const bool stopped_after_response = context.response_seen && result == CURLE_WRITE_ERROR;
     if (result != CURLE_OK && !stopped_after_response) {
         notifyClose(McpDisconnectReason::TransportError);
-        throw McpError{McpErrorCode::TransportClosed,
-                       std::string{"http transport failed: "} + curl_easy_strerror(result)};
+        std::string reason =
+            std::string{"http transport failed: "} + curl_easy_strerror(result);
+        const std::string detail = curl_error_buffer[0] != '\0'
+                                       ? std::string{curl_error_buffer}
+                                       : std::string{};
+        if (!detail.empty()) {
+            reason += " (" + detail + ")";
+        }
+        throw McpError{McpErrorCode::TransportClosed, std::move(reason)};
     }
     if (allow_auth_status && (context.status == 401 || context.status == 403)) {
         return context.status;

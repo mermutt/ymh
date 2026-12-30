@@ -497,6 +497,9 @@ SimpleHttpResponse http_request(
     }
     header_list = curl_slist_append(header_list, "Expect:");
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+    char curl_error_buffer[CURL_ERROR_SIZE] = {};
+    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curl_error_buffer);
     if (method == "POST") {
         curl_easy_setopt(curl, CURLOPT_POST, 1L);
         const char* payload = body.empty() ? "" : body.data();
@@ -528,6 +531,10 @@ SimpleHttpResponse http_request(
     response.status = status;
     if (response.curl_code != CURLE_OK) {
         response.curl_error = curl_easy_strerror(response.curl_code);
+        if (curl_error_buffer[0] != '\0') {
+            response.curl_error += ": ";
+            response.curl_error += curl_error_buffer;
+        }
     }
     if (context.too_large) {
         response.curl_code = CURLE_WRITE_ERROR;
