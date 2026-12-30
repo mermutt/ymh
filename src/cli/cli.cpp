@@ -55,6 +55,7 @@
 #include "ymh/execution/config.hpp"
 #include "ymh/llm/provider_registry.hpp"
 #include "ymh/mcp/mcp_manager.hpp"
+#include "ymh/mcp/mcp_oauth.hpp"
 #include "ymh/mcp/mcp_types.hpp"
 #include "ymh/registry/liveness.hpp"
 #include "ymh/registry/registry.hpp"
@@ -198,6 +199,7 @@ bool command_loads_config(CliInvocation::Command command) {
         case CliInvocation::Command::Show:
         case CliInvocation::Command::Replay:
         case CliInvocation::Command::Fork:
+        case CliInvocation::Command::Mcp:
             return true;
         case CliInvocation::Command::Daemon:
         case CliInvocation::Command::Session:
@@ -332,6 +334,88 @@ int run_config_command(const CliInvocation& invocation, std::ostream& out, std::
     out << "  note: this file is read once, when a workspace daemon starts;\n"
            "        after editing it run `ymh daemon stop <path>` (the next start\n"
            "        re-reads it) — a running daemon keeps the old policy.\n";
+    return 0;
+}
+
+int run_mcp_command(const CliInvocation& invocation, const Config& config,
+                    std::ostream& out, std::ostream& err) {
+    if (invocation.mcp_server.empty() ||
+        (invocation.mcp_action != "login" && invocation.mcp_action != "logout")) {
+        err << "ymh: usage: ymh mcp login <server> [--no-browser] | ymh mcp logout <server>\n";
+        return 2;
+    }
+    if (invocation.mcp_action == "logout") {
+        std::string error;
+        if (!mcp_oauth_logout(invocation.mcp_server, &error)) {
+            err << "ymh: " << error << '\n';
+            return 1;
+        }
+        out << "ymh: cleared OAuth credentials for MCP server '" << invocation.mcp_server
+            << "'\n";
+        return 0;
+    }
+
+    McpConfig mcp_config;
+    try {
+        mcp_config = to_mcp_config(config);
+    } catch (const ConfigError& error) {
+        err << "ymh: " << error.what() << '\n';
+        return 2;
+    }
+    const std::string wanted = normalize_mcp_server_id(invocation.mcp_server);
+    const McpServerConfig* found = nullptr;
+    for (const McpServerConfig& server : mcp_config.servers) {
+        if (server.id.value == invocation.mcp_server || server.id.value == wanted) {
+            found = &server;
+            break;
+        }
+    }
+    if (found == nullptr) {
+        err << "ymh: unknown MCP server '" << invocation.mcp_server << "'\n";
+        return 2;
+    }
+    if (found->transport != McpTransportKind::HttpSse) {
+        err << "ymh: MCP server '" << found->id.value << "' is not an HTTP server\n";
+        return 2;
+    }
+    for (const std::string& header : found->header_env) {
+        const std::size_t equals = header.find('=');
+        const std::string name =
+            equals == std::string::npos ? header : header.substr(0, equals);
+        std::string lowered;
+        lowered.reserve(name.size());
+        for (const char c : name) {
+            lowered.push_back(static_cast<char>(
+                std::tolower(static_cast<unsigned char>(c))));
+        }
+        if (lowered == "authorization") {
+            err << "ymh: MCP server '" << found->id.value
+                << "' has an explicit Authorization header; remove it to use OAuth login\n";
+            return 2;
+        }
+    }
+    if (found->url.empty()) {
+        err << "ymh: MCP server '" << found->id.value << "' has no url\n";
+        return 2;
+    }
+
+    McpOAuthLoginOptions options;
+    options.server_id = found->id.value;
+    options.server_url = found->url;
+    options.oauth = found->oauth;
+    options.no_browser = invocation.mcp_no_browser;
+    options.in = &std::cin;
+    options.out = &out;
+    options.err = &err;
+    try {
+        (void)mcp_oauth_login(options);
+    } catch (const McpError& error) {
+        err << "ymh: " << error.what() << '\n';
+        return 1;
+    } catch (const std::exception& error) {
+        err << "ymh: OAuth login failed: " << error.what() << '\n';
+        return 1;
+    }
     return 0;
 }
 
@@ -1519,6 +1603,18 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
     daemon_stop->add_flag("--cancel-turns", daemon_stop_cancel_turns,
                           "Confirm cancelling in-flight turns (requires --force)");
 
+    CLI::App*   mcp = app.add_subcommand("mcp", "MCP authentication commands");
+    CLI::App*   mcp_login = mcp->add_subcommand("login", "Authenticate to an HTTP MCP server");
+    std::string mcp_login_server;
+    bool        mcp_login_no_browser = false;
+    mcp_login->add_option("server", mcp_login_server, "MCP server id (or configured name)")
+        ->required();
+    mcp_login->add_flag("--no-browser", mcp_login_no_browser,
+                        "Print the authorization URL instead of opening a browser");
+    CLI::App*   mcp_logout = mcp->add_subcommand("logout", "Clear saved MCP OAuth credentials");
+    std::string mcp_logout_server;
+    mcp_logout->add_option("server", mcp_logout_server, "MCP server id")->required();
+
     CLI::App* doctor = app.add_subcommand("doctor", "Diagnose daemon ownership integrity");
     add_common(*doctor, invocation);
     doctor->add_flag("--json", invocation.doctor_json, "Machine-readable JSON output (88 §6.2)");
@@ -1552,7 +1648,7 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
     } catch (const CLI::CallForAllHelp&) {
         throw CLI::ParseError(app.help("", CLI::AppFormatMode::All), 0);
     } catch (const CLI::CallForHelp&) {
-        throw CLI::ParseError(help_text(app, {run, list, show, replay, fork, daemon, doctor, session, config}), 0);
+        throw CLI::ParseError(help_text(app, {run, list, show, replay, fork, daemon, mcp, doctor, session, config}), 0);
     }
 
     if (invocation.version_requested) {
@@ -1600,6 +1696,18 @@ CliInvocation parse_cli(const std::vector<std::string>& args) {
             }
             invocation.daemon_force = daemon_stop_force;
             invocation.daemon_cancel_turns = daemon_stop_cancel_turns;
+        }
+        return invocation;
+    }
+    if (mcp->parsed()) {
+        invocation.command = CliInvocation::Command::Mcp;
+        if (mcp_login->parsed()) {
+            invocation.mcp_action = "login";
+            invocation.mcp_server = mcp_login_server;
+            invocation.mcp_no_browser = mcp_login_no_browser;
+        } else if (mcp_logout->parsed()) {
+            invocation.mcp_action = "logout";
+            invocation.mcp_server = mcp_logout_server;
         }
         return invocation;
     }
@@ -1783,6 +1891,9 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                                        invocation.daemon_cancel_turns, out, err);
             }
             return run_workspace_command(invocation.daemon_args, out, err);
+
+        case CliInvocation::Command::Mcp:
+            return run_mcp_command(invocation, config, out, err);
 
         case CliInvocation::Command::Doctor: {
             DoctorOptions options;

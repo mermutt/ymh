@@ -362,6 +362,16 @@ struct LlmSettings {
 
 // [[mcp.server]] — one configured MCP server (15 §4.1/§5.6). Mapped onto
 // `McpServerConfig` by the CLI wiring; secrets are env references only.
+struct McpOAuthSettings {
+    bool          enabled = false;
+    std::string   client_id;
+    std::string   client_secret;
+    std::string   client_secret_env;
+    std::uint16_t callback_port = 0;
+    std::string   auth_server_metadata_url;
+    std::string   scopes;
+};
+
 struct McpServerSettings {
     std::string              id;
     bool                     enabled = true;
@@ -373,6 +383,7 @@ struct McpServerSettings {
     std::string              cwd;
     std::string              url;
     std::vector<std::string> header_env;
+    McpOAuthSettings         oauth;
     std::string              protocol_version;
     std::vector<std::string> allowed_tools;
     std::vector<std::string> denied_tools;

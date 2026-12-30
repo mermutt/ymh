@@ -832,7 +832,6 @@ Task<void> HttpSseMcpTransport::sendWithTimeout(const nlohmann::json& message,
         timeout = std::chrono::milliseconds{60'000};
     }
 
-    std::vector<std::pair<std::string, std::string>> headers;
     std::string session_id;
     std::string protocol_version;
     std::vector<std::pair<std::string, std::string>> configured;
@@ -842,43 +841,105 @@ Task<void> HttpSseMcpTransport::sendWithTimeout(const nlohmann::json& message,
         session_id = session_id_;
         protocol_version = protocol_version_;
     }
-    std::vector<std::string> present;
-    const auto add_header = [&](const std::string& name, const std::string& value) {
-        const std::string lowered = lower_copy(name);
-        for (const std::string& existing : present) {
-            if (existing == lowered) {
-                return;
-            }
-        }
-        present.push_back(lowered);
-        headers.emplace_back(name, value);
-    };
+    bool has_explicit_authorization = false;
     for (const auto& [name, value] : configured) {
-        add_header(name, value);
+        (void)value;
+        if (lower_copy(name) == "authorization") {
+            has_explicit_authorization = true;
+        }
     }
-    add_header("Content-Type", "application/json");
-    add_header("Accept", "application/json, text/event-stream");
-    if (!session_id.empty()) {
-        add_header("Mcp-Session-Id", session_id);
+
+    std::string oauth_token;
+    std::string oauth_error;
+    if (!has_explicit_authorization) {
+        const std::lock_guard oauth_lock(oauth_mutex_);
+        const std::optional<std::string> token =
+            mcp_oauth_ensure_access_token(config_, oauth_store_, &oauth_error);
+        if (token.has_value()) {
+            oauth_token = *token;
+        }
     }
-    if (!protocol_version.empty()) {
-        add_header("MCP-Protocol-Version", protocol_version);
-    }
+
+    const auto build_headers = [&](const std::string& token) {
+        std::vector<std::pair<std::string, std::string>> headers;
+        std::vector<std::string> present;
+        const auto add_header = [&](const std::string& name, const std::string& value) {
+            const std::string lowered = lower_copy(name);
+            for (const std::string& existing : present) {
+                if (existing == lowered) {
+                    return;
+                }
+            }
+            present.push_back(lowered);
+            headers.emplace_back(name, value);
+        };
+        for (const auto& [name, value] : configured) {
+            add_header(name, value);
+        }
+        add_header("Content-Type", "application/json");
+        add_header("Accept", "application/json, text/event-stream");
+        if (!session_id.empty()) {
+            add_header("Mcp-Session-Id", session_id);
+        }
+        if (!protocol_version.empty()) {
+            add_header("MCP-Protocol-Version", protocol_version);
+        }
+        if (!has_explicit_authorization && !token.empty()) {
+            add_header("Authorization", "Bearer " + token);
+        }
+        return headers;
+    };
 
     RequestOptions options;
     options.timeout = timeout;
     options.expect_response = is_request;
     const nlohmann::json* request_id = is_request ? &message["id"] : nullptr;
-    postMessage(headers, body, request_id, options, cancel);
+    long status = postMessage(build_headers(oauth_token), body, request_id, options, cancel,
+                              !has_explicit_authorization);
+    if (!has_explicit_authorization && (status == 401 || status == 403)) {
+        bool refreshed = false;
+        if (status == 401 && !oauth_token.empty()) {
+            const std::lock_guard oauth_lock(oauth_mutex_);
+            std::string new_token;
+            std::string refresh_error;
+            refreshed = mcp_oauth_refresh_access_token(config_, oauth_store_, &refresh_error,
+                                                       &new_token);
+            if (refreshed) {
+                oauth_token = std::move(new_token);
+                oauth_error.clear();
+            } else {
+                oauth_error = "oauth token refresh failed: " + refresh_error +
+                              "; run `ymh mcp login " + config_.id.value + "`";
+            }
+        }
+        if (refreshed) {
+            status = postMessage(build_headers(oauth_token), body, request_id, options, cancel,
+                                 true);
+        }
+        if (status == 401 || status == 403) {
+            notifyClose(McpDisconnectReason::TransportError);
+            std::string reason =
+                "http transport returned status " + std::to_string(status) +
+                " (authentication required";
+            if (!oauth_error.empty()) {
+                reason += ": " + oauth_error;
+            } else {
+                reason += "; run `ymh mcp login " + config_.id.value + "`";
+            }
+            reason += ")";
+            throw McpError{McpErrorCode::TransportClosed, std::move(reason)};
+        }
+    }
     return Task<void>{};
 }
 
-void HttpSseMcpTransport::postMessage(
+long HttpSseMcpTransport::postMessage(
     const std::vector<std::pair<std::string, std::string>>& headers,
     const std::string& body,
     const nlohmann::json* request_id,
     const RequestOptions& options,
-    CancellationToken cancel) {
+    CancellationToken cancel,
+    bool allow_auth_status) {
     ensure_curl_global_init();
     CURL* curl = curl_easy_init();
     if (curl == nullptr) {
@@ -961,6 +1022,9 @@ void HttpSseMcpTransport::postMessage(
         throw McpError{McpErrorCode::TransportClosed,
                        std::string{"http transport failed: "} + curl_easy_strerror(result)};
     }
+    if (allow_auth_status && (context.status == 401 || context.status == 403)) {
+        return context.status;
+    }
     if (context.status < 200 || context.status >= 300) {
         if (context.status == 404) {
             const std::lock_guard lock(state_mutex_);
@@ -977,12 +1041,13 @@ void HttpSseMcpTransport::postMessage(
         if (options.expect_response) {
             throw McpError{McpErrorCode::ProtocolViolation, "http response contained no message"};
         }
-        return;
+        return context.status;
     }
     const bool dispatched = dispatchBody(context.body, context.content_type);
     if (!dispatched && options.expect_response) {
         throw McpError{McpErrorCode::ProtocolViolation, "http response contained no json-rpc message"};
     }
+    return context.status;
 }
 
 } // namespace ymh

@@ -497,6 +497,7 @@ add_library(ymh_mcp STATIC
     src/mcp/mcp_types.cpp
     src/mcp/schema_translation.cpp
     src/mcp/mcp_transport.cpp
+    src/mcp/mcp_oauth.cpp
     src/mcp/mcp_client.cpp
     src/mcp/mcp_tool.cpp
     src/mcp/mcp_manager.cpp

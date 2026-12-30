@@ -28,6 +28,7 @@ struct CliInvocation {
         Replay,
         Fork,
         Daemon,
+        Mcp,
         Session,
         Doctor,
         Config,
@@ -54,6 +55,10 @@ struct CliInvocation {
     bool        daemon_cancel_turns = false;  // `daemon stop --cancel-turns`
     std::size_t daemon_lines = 200;     // `daemon log --lines` (0 => all)
     std::vector<std::string> daemon_args;
+    // `ymh mcp login|logout <server> [--no-browser]`.
+    std::string mcp_action;
+    std::string mcp_server;
+    bool        mcp_no_browser = false;
 
     // 88-A1: `ymh doctor --json`.
     bool        doctor_json = false;

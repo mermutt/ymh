@@ -169,6 +169,16 @@ struct McpServerStatus {
     std::string              last_error;
 };
 
+struct McpOAuthConfig {
+    bool        enabled{false};
+    std::string client_id;
+    std::string client_secret;
+    std::string client_secret_env;
+    std::uint16_t callback_port{0};
+    std::string auth_server_metadata_url;
+    std::string scopes;
+};
+
 struct McpServerConfig {
     McpServerId              id;
 
@@ -184,6 +194,7 @@ struct McpServerConfig {
 
     std::string              url;
     std::vector<std::string> header_env;
+    McpOAuthConfig           oauth;
 
     std::string              protocol_version;
 

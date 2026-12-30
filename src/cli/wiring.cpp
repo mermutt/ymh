@@ -265,6 +265,13 @@ McpConfig to_mcp_config(const Config& config) {
         server.cwd = settings.cwd;
         server.url = settings.url;
         server.header_env = settings.header_env;
+        server.oauth.enabled = settings.oauth.enabled;
+        server.oauth.client_id = settings.oauth.client_id;
+        server.oauth.client_secret = settings.oauth.client_secret;
+        server.oauth.client_secret_env = settings.oauth.client_secret_env;
+        server.oauth.callback_port = settings.oauth.callback_port;
+        server.oauth.auth_server_metadata_url = settings.oauth.auth_server_metadata_url;
+        server.oauth.scopes = settings.oauth.scopes;
         server.protocol_version = settings.protocol_version;
         server.allowed_tools = settings.allowed_tools;
         server.denied_tools = settings.denied_tools;

@@ -23,6 +23,7 @@
 #include "ymh/core/task.hpp"
 #include "ymh/execution/environment.hpp"
 #include "ymh/execution/process.hpp"
+#include "ymh/mcp/mcp_oauth.hpp"
 #include "ymh/mcp/mcp_types.hpp"
 
 namespace ymh {
@@ -168,11 +169,12 @@ private:
         bool                      expect_response{false};
     };
 
-    void postMessage(const std::vector<std::pair<std::string, std::string>>& headers,
+    long postMessage(const std::vector<std::pair<std::string, std::string>>& headers,
                      const std::string& body,
                      const nlohmann::json* request_id,
                      const RequestOptions& options,
-                     CancellationToken cancel);
+                     CancellationToken cancel,
+                     bool allow_auth_status);
     void dispatchJsonMessage(nlohmann::json message);
     bool dispatchBody(const std::string& body, const std::string& content_type);
     void notifyClose(McpDisconnectReason reason);
@@ -185,6 +187,8 @@ private:
     std::function<void(nlohmann::json)> message_handler_;
     std::function<void(McpDisconnectReason)> close_handler_;
     std::mutex                         state_mutex_;
+    std::mutex                         oauth_mutex_;
+    McpOAuthStore                      oauth_store_;
     std::vector<std::pair<std::string, std::string>> headers_;
     std::string                        session_id_;
     std::string                        protocol_version_;

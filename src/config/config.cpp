@@ -1004,7 +1004,7 @@ void apply_mcp_server(McpServerSettings& server, const Json& table,
                       const std::filesystem::path& source) {
     reject_unknown(table, "mcp.server",
                    {"id", "enabled", "required", "transport", "command", "args", "env", "cwd", "url",
-                    "header_env", "protocol_version", "allowed_tools", "denied_tools",
+                    "header_env", "oauth", "clientId", "protocol_version", "allowed_tools", "denied_tools",
                     "default_verdict", "call_timeout_ms", "max_result_bytes"},
                    source);
     server.id = read_string(table, "id", "mcp.server", server.id, source);
@@ -1036,6 +1036,48 @@ void apply_mcp_server(McpServerSettings& server, const Json& table,
     if (auto values = read_string_array(table, "header_env", "mcp.server", source);
         !values.empty()) {
         server.header_env = std::move(values);
+    }
+    if (const Json* oauth = member(table, "oauth"); oauth != nullptr) {
+        if (!oauth->is_object()) {
+            fail(source, "invalid type for 'mcp.server.oauth'");
+        }
+        server.oauth.enabled = true;
+        reject_unknown(*oauth, "mcp.server.oauth",
+                       {"clientId", "clientSecret", "clientSecretEnv", "callbackPort",
+                        "authServerMetadataUrl", "scopes"},
+                       source);
+        server.oauth.client_id =
+            read_string(*oauth, "clientId", "mcp.server.oauth", server.oauth.client_id, source);
+        server.oauth.client_secret = read_string(
+            *oauth, "clientSecret", "mcp.server.oauth", server.oauth.client_secret, source);
+        server.oauth.client_secret_env = read_string(
+            *oauth, "clientSecretEnv", "mcp.server.oauth", server.oauth.client_secret_env, source);
+        const std::int64_t port = read_int64(
+            *oauth, "callbackPort", "mcp.server.oauth",
+            static_cast<std::int64_t>(server.oauth.callback_port), source);
+        if (port < 0 || port > 65535) {
+            fail(source, "'mcp.server.oauth.callbackPort' must be between 0 and 65535");
+        }
+        server.oauth.callback_port = static_cast<std::uint16_t>(port);
+        server.oauth.auth_server_metadata_url =
+            read_string(*oauth, "authServerMetadataUrl", "mcp.server.oauth",
+                        server.oauth.auth_server_metadata_url, source);
+        server.oauth.scopes =
+            read_string(*oauth, "scopes", "mcp.server.oauth", server.oauth.scopes, source);
+        const std::string& metadata_url = server.oauth.auth_server_metadata_url;
+        if (!metadata_url.empty() && metadata_url.rfind("http://", 0) != 0 &&
+            metadata_url.rfind("https://", 0) != 0) {
+            fail(source, "'mcp.server.oauth.authServerMetadataUrl' must start with http:// or "
+                         "https://");
+        }
+    }
+    if (const auto client_id = read_optional_string(table, "clientId", "mcp.server", source);
+        client_id.has_value()) {
+        if (!server.oauth.client_id.empty() && server.oauth.client_id != *client_id) {
+            fail(source, "'mcp.server.clientId' and 'mcp.server.oauth.clientId' must not differ");
+        }
+        server.oauth.enabled = true;
+        server.oauth.client_id = *client_id;
     }
     if (auto values = read_string_array(table, "allowed_tools", "mcp.server", source);
         !values.empty()) {
@@ -1157,7 +1199,7 @@ void apply_mcp_servers_entry(McpServerSettings& server, const Json& entry, const
     const std::string table = "mcp_servers." + key;
     reject_unknown(entry, table,
                    {"type", "transport", "command", "args", "env", "headers", "url", "cwd",
-                    "header_env", "protocol_version", "enabled", "required", "allowed_tools",
+                    "header_env", "oauth", "clientId", "protocol_version", "enabled", "required", "allowed_tools",
                     "denied_tools", "default_verdict", "call_timeout_ms", "max_result_bytes"},
                    source);
 
@@ -1198,6 +1240,53 @@ void apply_mcp_servers_entry(McpServerSettings& server, const Json& entry, const
     }
     if (auto values = read_string_array(entry, "header_env", table, source); !values.empty()) {
         server.header_env = std::move(values);
+    }
+    if (const Json* oauth = member(entry, "oauth"); oauth != nullptr) {
+        if (!oauth->is_object()) {
+            fail(source, "invalid type for '" + table + ".oauth'");
+        }
+        server.oauth.enabled = true;
+        const std::string oauth_table = table + ".oauth";
+        reject_unknown(*oauth, oauth_table,
+                       {"clientId", "clientSecret", "clientSecretEnv", "callbackPort",
+                        "authServerMetadataUrl", "scopes"},
+                       source);
+        server.oauth.client_id =
+            read_string(*oauth, "clientId", oauth_table, server.oauth.client_id, source);
+        server.oauth.client_secret = read_string(
+            *oauth, "clientSecret", oauth_table, server.oauth.client_secret, source);
+        server.oauth.client_secret_env = read_string(
+            *oauth, "clientSecretEnv", oauth_table, server.oauth.client_secret_env, source);
+        const std::int64_t port = read_int64(
+            *oauth, "callbackPort", oauth_table,
+            static_cast<std::int64_t>(server.oauth.callback_port), source);
+        if (port < 0 || port > 65535) {
+            fail(source, "'" + oauth_table + ".callbackPort' must be between 0 and 65535");
+        }
+        server.oauth.callback_port = static_cast<std::uint16_t>(port);
+        server.oauth.auth_server_metadata_url = read_string(
+            *oauth, "authServerMetadataUrl", oauth_table,
+            server.oauth.auth_server_metadata_url, source);
+        server.oauth.scopes =
+            read_string(*oauth, "scopes", oauth_table, server.oauth.scopes, source);
+        const std::string& metadata_url = server.oauth.auth_server_metadata_url;
+        if (!metadata_url.empty() && metadata_url.rfind("http://", 0) != 0 &&
+            metadata_url.rfind("https://", 0) != 0) {
+            fail(source, "'" + oauth_table +
+                             ".authServerMetadataUrl' must start with http:// or https://");
+        }
+    }
+    if (const auto client_id = read_optional_string(entry, "clientId", table, source);
+        client_id.has_value()) {
+        if (!server.oauth.client_id.empty() && server.oauth.client_id != *client_id) {
+            fail(source, "'" + table + ".clientId' and '" + table +
+                             ".oauth.clientId' must not differ");
+        }
+        server.oauth.enabled = true;
+        server.oauth.client_id = *client_id;
+    }
+    if (server.oauth.enabled && server.transport != "http_sse") {
+        fail(source, "'" + table + ".oauth' requires an http transport");
     }
     if (auto values = read_string_array(entry, "allowed_tools", table, source); !values.empty()) {
         server.allowed_tools = std::move(values);
@@ -2476,6 +2565,30 @@ void copy_mcp_string_object(const Json& entry, std::string_view key, Json& out) 
     out[std::string{key}] = std::move(object);
 }
 
+void copy_mcp_oauth_object(const Json& entry, Json& out) {
+    const Json* node = member(entry, "oauth");
+    if (node == nullptr || !node->is_object()) {
+        return;
+    }
+    Json object = Json::object();
+    for (const std::string_view key :
+         {"clientId", "clientSecret", "clientSecretEnv", "authServerMetadataUrl", "scopes"}) {
+        const Json* value = member(*node, key);
+        if (value != nullptr && value->is_string()) {
+            object[std::string{key}] = escape_localcode_reference(value->get<std::string>());
+        }
+    }
+    if (const Json* port = member(*node, "callbackPort"); port != nullptr) {
+        if (const auto value = read_non_negative_integer(*port); value.has_value() &&
+            *value <= 65535) {
+            object["callbackPort"] = *value;
+        }
+    }
+    if (!object.empty()) {
+        out["oauth"] = std::move(object);
+    }
+}
+
 Json map_localcode_mcp_server(const Json& entry) {
     Json mapped = Json::object();
     copy_mcp_string(entry, "type", mapped);
@@ -2484,6 +2597,8 @@ Json map_localcode_mcp_server(const Json& entry) {
     copy_mcp_string_array(entry, "args", mapped);
     copy_mcp_string_object(entry, "env", mapped);
     copy_mcp_string_object(entry, "headers", mapped);
+    copy_mcp_oauth_object(entry, mapped);
+    copy_mcp_string(entry, "clientId", mapped);
     copy_mcp_string(entry, "url", mapped);
     copy_mcp_string(entry, "cwd", mapped);
     copy_mcp_string_array(entry, "header_env", mapped);
