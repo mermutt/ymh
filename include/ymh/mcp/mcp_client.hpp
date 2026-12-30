@@ -92,6 +92,14 @@ using McpClientFactory =
     ResourceGovernor& governor,
     Logger& logger);
 
+// Production factory for a remote endpoint: an HttpSseMcpTransport.
+[[nodiscard]] std::unique_ptr<McpClient> make_http_mcp_client(
+    const McpServerConfig& config,
+    McpConfig& mcp_config,
+    ExecutionEnvironment& environment,
+    ResourceGovernor& governor,
+    Logger& logger);
+
 // Test seam (15 §11.2): a client over an injected transport (scripted or fake).
 [[nodiscard]] std::unique_ptr<McpClient> make_mcp_client_with_transport(
     const McpServerConfig& config,

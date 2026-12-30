@@ -56,6 +56,14 @@ std::string validate_mcp_server(const McpServerConfig& server, const McpConfig& 
         if (server.url.empty()) {
             return "http_sse server '" + server.id.value + "' has no url";
         }
+        if (server.url.rfind("http://", 0) != 0 && server.url.rfind("https://", 0) != 0) {
+            return "http_sse server '" + server.id.value + "' url must start with http:// or https://";
+        }
+        try {
+            (void)resolve_mcp_env(server.header_env);
+        } catch (const McpError& error) {
+            return "server '" + server.id.value + "': " + error.what();
+        }
     } else {
         if (server.command.empty()) {
             return "stdio server '" + server.id.value + "' has no command";
@@ -107,6 +115,9 @@ McpManager::McpManager(McpConfig               config,
       now_(std::move(now)) {
     factory_ = [](const McpServerConfig& server, McpConfig& mcp_config,
                   ExecutionEnvironment& env, ResourceGovernor& gov, Logger& log) {
+        if (server.transport == McpTransportKind::HttpSse) {
+            return make_http_mcp_client(server, mcp_config, env, gov, log);
+        }
         return make_stdio_mcp_client(server, mcp_config, env, gov, log);
     };
     validate();

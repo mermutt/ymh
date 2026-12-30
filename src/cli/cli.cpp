@@ -1069,12 +1069,7 @@ bool validate_imported_mcp(nlohmann::json& document, const nlohmann::json& local
     std::vector<std::string> erase_keys;
     for (std::size_t index = 0; index < keys.size(); ++index) {
         const McpServerConfig& server = candidate_mcp.servers[index];
-        std::string            reason;
-        if (server.transport != McpTransportKind::Stdio) {
-            reason = "no http_sse transport implemented";
-        } else {
-            reason = validate_mcp_server(server, candidate_mcp, ToolConfig{});
-        }
+        const std::string reason = validate_mcp_server(server, candidate_mcp, ToolConfig{});
         if (!reason.empty()) {
             erase_keys.push_back(keys[index]);
             err << "ymh: import: skipping mcp server '" << keys[index] << "': " << reason << "\n";

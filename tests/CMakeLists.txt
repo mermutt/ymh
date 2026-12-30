@@ -43,6 +43,7 @@ add_executable(ymh_file_store_tests
     project_store_test.cpp
     daemon_stop_test.cpp
     prompt_history_test.cpp
+    mcp_http_transport_test.cpp
 )
 
 target_include_directories(ymh_file_store_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -65,6 +66,7 @@ target_link_libraries(ymh_file_store_tests
         ymh::transport
         ymh::cli
         ymh::core
+        ymh::mcp
         SQLite3::SQLite3
         Threads::Threads
 )

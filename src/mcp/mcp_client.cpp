@@ -84,6 +84,7 @@ public:
         status_.id = id_;
         pollable_ = dynamic_cast<McpPollableTransport*>(transport_.get());
         diagnostic_ = dynamic_cast<McpDiagnosticTransport*>(transport_.get());
+        timed_ = dynamic_cast<McpTimedTransport*>(transport_.get());
         transport_->setMessageHandler(
             [this](nlohmann::json message) { handleMessage(std::move(message)); });
         transport_->setCloseHandler(
@@ -450,7 +451,11 @@ private:
         if (!params.is_null()) {
             message["params"] = std::move(params);
         }
-        transport_->send(message, cancel).get();
+        if (timed_ != nullptr) {
+            timed_->sendWithTimeout(message, timeout, cancel).get();
+        } else {
+            transport_->send(message, cancel).get();
+        }
 
         const McpClock::time_point deadline = now_() + timeout;
         for (;;) {
@@ -563,6 +568,7 @@ private:
     std::unique_ptr<McpTransport>      transport_;
     McpPollableTransport*              pollable_ = nullptr;
     McpDiagnosticTransport*            diagnostic_ = nullptr;
+    McpTimedTransport*                 timed_ = nullptr;
     Logger&                            logger_;
     McpClockReader                     now_;
     std::atomic<McpServerState>        state_{McpServerState::Disabled};
@@ -588,6 +594,17 @@ std::unique_ptr<McpClient> make_stdio_mcp_client(const McpServerConfig& config,
     (void)governor;
     auto transport =
         std::make_unique<StdioMcpTransport>(config, mcp_config, environment, logger);
+    return make_mcp_client_with_transport(config, mcp_config, std::move(transport), logger);
+}
+
+std::unique_ptr<McpClient> make_http_mcp_client(const McpServerConfig& config,
+                                                McpConfig& mcp_config,
+                                                ExecutionEnvironment& environment,
+                                                ResourceGovernor& governor,
+                                                Logger& logger) {
+    (void)environment;
+    (void)governor;
+    auto transport = std::make_unique<HttpSseMcpTransport>(config, mcp_config, logger);
     return make_mcp_client_with_transport(config, mcp_config, std::move(transport), logger);
 }
 

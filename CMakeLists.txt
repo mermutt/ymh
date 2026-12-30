@@ -521,6 +521,8 @@ target_link_libraries(ymh_mcp
         ymh::tools
         nlohmann_json::nlohmann_json
     PRIVATE
+        ymh::llm
+        CURL::libcurl
         ymh::warnings
 )
 

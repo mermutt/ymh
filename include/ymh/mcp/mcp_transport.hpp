@@ -1,9 +1,9 @@
 #pragma once
 
-// MCP transport seam and the v1 stdio implementation (15-mcp-adapter.md §4.2,
-// §5.1). One transport at a time per client; a reconnect replaces the transport
-// object inside the same client (§5.4). Framing is newline-delimited JSON, not
-// 05's length-prefixed codec (§2.3).
+// MCP transport seam plus the stdio and Streamable HTTP implementations
+// (15-mcp-adapter.md §4.2, §5.1). One transport at a time per client; a
+// reconnect replaces the transport inside the same client (§5.4). Stdio framing
+// is newline-delimited JSON, not 05's length-prefixed codec (§2.3).
 
 #include <chrono>
 #include <cstdint>
@@ -68,6 +68,18 @@ public:
     [[nodiscard]] virtual std::string failureContext() = 0;
 };
 
+// Additive seam for transports that bound one request synchronously: the client
+// supplies the exact remaining request deadline instead of the transport
+// guessing from the method name.
+class McpTimedTransport {
+public:
+    virtual ~McpTimedTransport() = default;
+
+    virtual Task<void> sendWithTimeout(const nlohmann::json& message,
+                                       std::chrono::milliseconds timeout,
+                                       CancellationToken cancel) = 0;
+};
+
 // Resolve "KEY=VALUE" entries; each VALUE may contain ${ENV} references read
 // from the process environment. Throws McpError{ConfigInvalid} when a variable
 // is missing or an entry is malformed. Resolved values are never logged (M12).
@@ -122,6 +134,62 @@ private:
     std::string                         captured_stderr_;
     bool                                eof_ = false;
     bool                                close_notified_ = false;
+};
+
+// Remote MCP endpoint using Streamable HTTP: JSON-RPC messages are POSTed to
+// the server URL and responses arrive as application/json or as an
+// text/event-stream event stream. The Mcp-Session-Id returned by initialize is
+// echoed on subsequent requests. Configured `header_env` entries are resolved
+// at start and sent with every request; resolved values are never logged.
+class HttpSseMcpTransport final : public McpTransport,
+                                  public McpTimedTransport {
+public:
+    HttpSseMcpTransport(const McpServerConfig& config,
+                        McpConfig& mcp_config,
+                        Logger& logger);
+    ~HttpSseMcpTransport() override;
+
+    HttpSseMcpTransport(const HttpSseMcpTransport&) = delete;
+    HttpSseMcpTransport& operator=(const HttpSseMcpTransport&) = delete;
+
+    Task<void> start(CancellationToken cancel) override;
+    Task<void> send(const nlohmann::json& message, CancellationToken cancel) override;
+    Task<void> sendWithTimeout(const nlohmann::json& message,
+                               std::chrono::milliseconds timeout,
+                               CancellationToken cancel) override;
+    void setMessageHandler(std::function<void(nlohmann::json)> handler) override;
+    void setCloseHandler(std::function<void(McpDisconnectReason)> handler) override;
+    Task<void> close(std::chrono::milliseconds grace) override;
+    std::uint64_t childPid() const noexcept override;
+
+private:
+    struct RequestOptions {
+        std::chrono::milliseconds timeout{60'000};
+        bool                      expect_response{false};
+    };
+
+    void postMessage(const std::vector<std::pair<std::string, std::string>>& headers,
+                     const std::string& body,
+                     const nlohmann::json* request_id,
+                     const RequestOptions& options,
+                     CancellationToken cancel);
+    void dispatchJsonMessage(nlohmann::json message);
+    bool dispatchBody(const std::string& body, const std::string& content_type);
+    void notifyClose(McpDisconnectReason reason);
+
+    McpServerConfig                    config_;
+    std::size_t                        max_frame_bytes_;
+    std::chrono::milliseconds          handshake_timeout_;
+    std::chrono::milliseconds          list_timeout_;
+    Logger&                            logger_;
+    std::function<void(nlohmann::json)> message_handler_;
+    std::function<void(McpDisconnectReason)> close_handler_;
+    std::mutex                         state_mutex_;
+    std::vector<std::pair<std::string, std::string>> headers_;
+    std::string                        session_id_;
+    std::string                        protocol_version_;
+    bool                               started_ = false;
+    bool                               close_notified_ = false;
 };
 
 } // namespace ymh

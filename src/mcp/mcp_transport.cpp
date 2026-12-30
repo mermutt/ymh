@@ -6,12 +6,16 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -20,7 +24,10 @@
 #include <utility>
 #include <vector>
 
+#include <curl/curl.h>
+
 #include "ymh/execution/errors.hpp"
+#include "ymh/llm/curl_init.hpp"
 
 namespace ymh {
 namespace {
@@ -58,6 +65,234 @@ std::string resolve_stdio_command(const std::string& command,
         return candidate.lexically_normal().string();
     }
     return command;
+}
+
+std::string trim_copy(std::string_view text) {
+    std::size_t begin = 0;
+    while (begin < text.size() && std::isspace(static_cast<unsigned char>(text[begin])) != 0) {
+        ++begin;
+    }
+    std::size_t end = text.size();
+    while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1])) != 0) {
+        --end;
+    }
+    return std::string{text.substr(begin, end - begin)};
+}
+
+std::string lower_copy(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char c : text) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+class SseParser {
+public:
+    bool feed(std::string_view chunk, const std::function<bool(std::string_view)>& on_event) {
+        line_.append(chunk.data(), chunk.size());
+        std::size_t start = 0;
+        while (true) {
+            const std::size_t newline = line_.find('\n', start);
+            if (newline == std::string::npos) {
+                break;
+            }
+            std::string_view current(line_.data() + start, newline - start);
+            if (!current.empty() && current.back() == '\r') {
+                current.remove_suffix(1);
+            }
+            if (!processLine(current, on_event)) {
+                line_.erase(0, newline + 1);
+                return false;
+            }
+            start = newline + 1;
+        }
+        if (start > 0) {
+            line_.erase(0, start);
+        }
+        return true;
+    }
+
+    bool finish(const std::function<bool(std::string_view)>& on_event) {
+        if (!line_.empty()) {
+            std::string_view current{line_};
+            if (!current.empty() && current.back() == '\r') {
+                current.remove_suffix(1);
+            }
+            line_.clear();
+            if (!processLine(current, on_event)) {
+                return false;
+            }
+        }
+        if (has_data_) {
+            std::string data = std::move(data_);
+            data_.clear();
+            has_data_ = false;
+            return on_event(data);
+        }
+        return true;
+    }
+
+private:
+    bool processLine(std::string_view line, const std::function<bool(std::string_view)>& on_event) {
+        if (line.empty()) {
+            if (!has_data_) {
+                return true;
+            }
+            std::string data = std::move(data_);
+            data_.clear();
+            has_data_ = false;
+            return on_event(data);
+        }
+        if (line.front() == ':') {
+            return true;
+        }
+        const std::size_t colon = line.find(':');
+        const std::string_view field = colon == std::string_view::npos
+                                           ? line
+                                           : line.substr(0, colon);
+        if (field != "data") {
+            return true;
+        }
+        std::string_view value;
+        if (colon != std::string_view::npos) {
+            value = line.substr(colon + 1);
+            if (!value.empty() && value.front() == ' ') {
+                value.remove_prefix(1);
+            }
+        }
+        if (has_data_) {
+            data_.push_back('\n');
+        }
+        data_.append(value.data(), value.size());
+        has_data_ = true;
+        return true;
+    }
+
+    std::string line_;
+    std::string data_;
+    bool        has_data_ = false;
+};
+
+struct HttpCurlContext {
+    std::size_t                           max_bytes = 0;
+    std::chrono::steady_clock::time_point deadline{};
+    CancellationToken                     cancel;
+    nlohmann::json                        request_id;
+    bool                                  has_request_id = false;
+    bool                                  is_sse = false;
+    bool                                  response_seen = false;
+    bool                                  too_large = false;
+    bool                                  cancelled = false;
+    bool                                  timed_out = false;
+    std::string                           body;
+    std::string                           content_type;
+    long                                  status = 0;
+    std::string                           session_id;
+    std::string                           protocol_version;
+    SseParser                             parser;
+};
+
+std::size_t http_write_callback(char* data, std::size_t size, std::size_t count, void* user) {
+    auto* context = static_cast<HttpCurlContext*>(user);
+    const std::size_t total = size * count;
+    if (total == 0) {
+        return 0;
+    }
+    if (context->body.size() + total > context->max_bytes) {
+        context->too_large = true;
+        return 0;
+    }
+    context->body.append(data, total);
+    if (!context->is_sse || !context->has_request_id) {
+        return total;
+    }
+    const bool parsed = context->parser.feed(
+        std::string_view(data, total), [&](std::string_view event_data) {
+            try {
+                const nlohmann::json message = nlohmann::json::parse(event_data);
+                if (message.is_object() && message.contains("id") &&
+                    message["id"] == context->request_id &&
+                    (message.contains("result") || message.contains("error"))) {
+                    context->response_seen = true;
+                    return false;
+                }
+            } catch (const std::exception&) {
+            }
+            return true;
+        });
+    if (!parsed) {
+        return 0;
+    }
+    return total;
+}
+
+std::size_t http_header_callback(char* data, std::size_t size, std::size_t count, void* user) {
+    auto* context = static_cast<HttpCurlContext*>(user);
+    const std::size_t total = size * count;
+    const std::string_view line(data, total);
+    if (line.rfind("HTTP/", 0) == 0) {
+        const std::size_t space = line.find(' ');
+        if (space != std::string_view::npos) {
+            context->status = std::atol(std::string{line.substr(space + 1)}.c_str());
+        }
+        return total;
+    }
+    const std::size_t colon = line.find(':');
+    if (colon == std::string_view::npos) {
+        return total;
+    }
+    const std::string name = lower_copy(trim_copy(line.substr(0, colon)));
+    const std::string value = trim_copy(line.substr(colon + 1));
+    if (name == "content-type") {
+        context->content_type = value;
+        context->is_sse = lower_copy(value).rfind("text/event-stream", 0) == 0;
+    } else if (name == "mcp-session-id") {
+        context->session_id = value;
+    } else if (name == "mcp-protocol-version") {
+        context->protocol_version = value;
+    }
+    return total;
+}
+
+int http_progress_callback(void* user,
+                           curl_off_t,
+                           curl_off_t,
+                           curl_off_t,
+                           curl_off_t) {
+    auto* context = static_cast<HttpCurlContext*>(user);
+    if (context->cancel.cancelled()) {
+        context->cancelled = true;
+        return 1;
+    }
+    if (std::chrono::steady_clock::now() >= context->deadline) {
+        context->timed_out = true;
+        return 1;
+    }
+    return 0;
+}
+
+bool valid_header_name(std::string_view name) {
+    if (name.empty()) {
+        return false;
+    }
+    for (const char c : name) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte <= 0x20 || byte >= 0x7f || c == ':') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool valid_header_value(std::string_view value) {
+    for (const char c : value) {
+        if (c == '\r' || c == '\n' || c == '\0') {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -428,6 +663,325 @@ void StdioMcpTransport::notifyClose(McpDisconnectReason reason) {
     close_notified_ = true;
     if (close_handler_) {
         close_handler_(reason);
+    }
+}
+
+HttpSseMcpTransport::HttpSseMcpTransport(const McpServerConfig& config,
+                                         McpConfig& mcp_config,
+                                         Logger& logger)
+    : config_(config),
+      max_frame_bytes_(mcp_config.max_frame_bytes),
+      handshake_timeout_(mcp_config.handshake_timeout),
+      list_timeout_(mcp_config.list_timeout),
+      logger_(logger) {}
+
+HttpSseMcpTransport::~HttpSseMcpTransport() = default;
+
+Task<void> HttpSseMcpTransport::start(CancellationToken cancel) {
+    (void)cancel;
+    if (config_.transport != McpTransportKind::HttpSse) {
+        throw McpError{McpErrorCode::ConfigInvalid, "http_sse transport requires http_sse"};
+    }
+    if (config_.url.empty()) {
+        throw McpError{McpErrorCode::ConfigInvalid, "http_sse server has no url"};
+    }
+    if (config_.url.rfind("http://", 0) != 0 && config_.url.rfind("https://", 0) != 0) {
+        throw McpError{McpErrorCode::ConfigInvalid,
+                       "http_sse server url must start with http:// or https://"};
+    }
+    std::vector<std::pair<std::string, std::string>> headers =
+        resolve_mcp_env(config_.header_env);
+    for (const auto& [name, value] : headers) {
+        if (!valid_header_name(name) || !valid_header_value(value)) {
+            throw McpError{McpErrorCode::ConfigInvalid, "malformed http header"};
+        }
+    }
+    {
+        const std::lock_guard lock(state_mutex_);
+        headers_ = std::move(headers);
+        session_id_.clear();
+        protocol_version_.clear();
+        close_notified_ = false;
+        started_ = true;
+    }
+    return Task<void>{};
+}
+
+void HttpSseMcpTransport::setMessageHandler(std::function<void(nlohmann::json)> handler) {
+    message_handler_ = std::move(handler);
+}
+
+void HttpSseMcpTransport::setCloseHandler(
+    std::function<void(McpDisconnectReason)> handler) {
+    close_handler_ = std::move(handler);
+}
+
+Task<void> HttpSseMcpTransport::close(std::chrono::milliseconds grace) {
+    (void)grace;
+    const std::lock_guard lock(state_mutex_);
+    started_ = false;
+    session_id_.clear();
+    protocol_version_.clear();
+    headers_.clear();
+    return Task<void>{};
+}
+
+std::uint64_t HttpSseMcpTransport::childPid() const noexcept { return 0; }
+
+void HttpSseMcpTransport::notifyClose(McpDisconnectReason reason) {
+    std::function<void(McpDisconnectReason)> handler;
+    {
+        const std::lock_guard lock(state_mutex_);
+        if (close_notified_) {
+            return;
+        }
+        close_notified_ = true;
+        handler = close_handler_;
+    }
+    if (handler) {
+        handler(reason);
+    }
+}
+
+void HttpSseMcpTransport::dispatchJsonMessage(nlohmann::json message) {
+    if (!message.is_object()) {
+        logger_.warn("mcp: dropping non-object frame");
+        return;
+    }
+    if (message.contains("result") && message["result"].is_object()) {
+        const nlohmann::json& result = message["result"];
+        if (result.contains("protocolVersion") && result["protocolVersion"].is_string()) {
+            const std::lock_guard lock(state_mutex_);
+            protocol_version_ = result["protocolVersion"].get<std::string>();
+        }
+    }
+    if (message_handler_) {
+        message_handler_(std::move(message));
+    }
+}
+
+bool HttpSseMcpTransport::dispatchBody(const std::string& body,
+                                       const std::string& content_type) {
+    bool dispatched = false;
+    const auto dispatch_one = [&](std::string_view data) {
+        try {
+            nlohmann::json parsed = nlohmann::json::parse(data);
+            if (parsed.is_array()) {
+                for (auto& entry : parsed) {
+                    if (entry.is_object()) {
+                        dispatchJsonMessage(std::move(entry));
+                        dispatched = true;
+                    }
+                }
+            } else if (parsed.is_object()) {
+                dispatchJsonMessage(std::move(parsed));
+                dispatched = true;
+            }
+        } catch (const std::exception&) {
+            logger_.warn("mcp: dropping malformed http frame");
+        }
+        return true;
+    };
+
+    const std::string lowered_type = lower_copy(content_type);
+    const bool is_sse = lowered_type.rfind("text/event-stream", 0) == 0 ||
+                        (lowered_type.find("json") == std::string::npos &&
+                         (body.rfind("data:", 0) == 0 || body.rfind("event:", 0) == 0 ||
+                          body.find("\ndata:") != std::string::npos));
+    if (is_sse) {
+        SseParser parser;
+        (void)parser.feed(body, dispatch_one);
+        (void)parser.finish(dispatch_one);
+    } else {
+        (void)dispatch_one(body);
+    }
+    return dispatched;
+}
+
+Task<void> HttpSseMcpTransport::send(const nlohmann::json& message,
+                                     CancellationToken cancel) {
+    std::chrono::milliseconds timeout = config_.call_timeout;
+    const std::string method =
+        message.is_object() ? message.value("method", std::string{}) : std::string{};
+    if (method == "initialize") {
+        timeout = handshake_timeout_;
+    } else if (method == "tools/list" || method == "ping") {
+        timeout = list_timeout_;
+    } else if (!message.is_object() || !message.contains("id") || message["id"].is_null()) {
+        timeout = handshake_timeout_;
+    }
+    return sendWithTimeout(message, timeout, cancel);
+}
+
+Task<void> HttpSseMcpTransport::sendWithTimeout(const nlohmann::json& message,
+                                                std::chrono::milliseconds timeout,
+                                                CancellationToken cancel) {
+    {
+        const std::lock_guard lock(state_mutex_);
+        if (!started_) {
+            throw McpError{McpErrorCode::TransportClosed, "transport is not started"};
+        }
+    }
+    const std::string body = message.dump();
+    if (body.size() > max_frame_bytes_) {
+        throw McpError{McpErrorCode::ResultTooLarge, "outbound frame too large"};
+    }
+    const bool is_request = message.is_object() && message.contains("id") &&
+                            !message["id"].is_null() && message.contains("method");
+    if (timeout.count() <= 0) {
+        timeout = std::chrono::milliseconds{60'000};
+    }
+
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string session_id;
+    std::string protocol_version;
+    std::vector<std::pair<std::string, std::string>> configured;
+    {
+        const std::lock_guard lock(state_mutex_);
+        configured = headers_;
+        session_id = session_id_;
+        protocol_version = protocol_version_;
+    }
+    std::vector<std::string> present;
+    const auto add_header = [&](const std::string& name, const std::string& value) {
+        const std::string lowered = lower_copy(name);
+        for (const std::string& existing : present) {
+            if (existing == lowered) {
+                return;
+            }
+        }
+        present.push_back(lowered);
+        headers.emplace_back(name, value);
+    };
+    for (const auto& [name, value] : configured) {
+        add_header(name, value);
+    }
+    add_header("Content-Type", "application/json");
+    add_header("Accept", "application/json, text/event-stream");
+    if (!session_id.empty()) {
+        add_header("Mcp-Session-Id", session_id);
+    }
+    if (!protocol_version.empty()) {
+        add_header("MCP-Protocol-Version", protocol_version);
+    }
+
+    RequestOptions options;
+    options.timeout = timeout;
+    options.expect_response = is_request;
+    const nlohmann::json* request_id = is_request ? &message["id"] : nullptr;
+    postMessage(headers, body, request_id, options, cancel);
+    return Task<void>{};
+}
+
+void HttpSseMcpTransport::postMessage(
+    const std::vector<std::pair<std::string, std::string>>& headers,
+    const std::string& body,
+    const nlohmann::json* request_id,
+    const RequestOptions& options,
+    CancellationToken cancel) {
+    ensure_curl_global_init();
+    CURL* curl = curl_easy_init();
+    if (curl == nullptr) {
+        throw McpError{McpErrorCode::TransportClosed, "http transport initialization failed"};
+    }
+    HttpCurlContext context;
+    context.max_bytes = max_frame_bytes_;
+    context.cancel = cancel;
+    context.deadline = std::chrono::steady_clock::now() + options.timeout;
+    if (request_id != nullptr) {
+        context.request_id = *request_id;
+        context.has_request_id = true;
+    }
+
+    curl_slist* header_list = nullptr;
+    for (const auto& [name, value] : headers) {
+        const std::string line = name + ": " + value;
+        header_list = curl_slist_append(header_list, line.c_str());
+    }
+    // Disable libcurl's automatic Expect: 100-continue probe; small MCP servers
+    // often do not implement interim responses.
+    header_list = curl_slist_append(header_list, "Expect:");
+
+    const std::int64_t clamped_ms =
+        std::clamp(static_cast<std::int64_t>(options.timeout.count()), std::int64_t{1},
+                   std::int64_t{3'600'000});
+    const long timeout_ms = static_cast<long>(clamped_ms);
+    const long connect_ms = std::min(timeout_ms, 15'000L);
+    curl_easy_setopt(curl, CURLOPT_URL, config_.url.c_str());
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.data());
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, http_write_callback);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &context);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, http_header_callback);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &context);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, http_progress_callback);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &context);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, connect_ms);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 0L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+
+    const CURLcode result = curl_easy_perform(curl);
+    long                status = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    context.status = status;
+    curl_slist_free_all(header_list);
+    curl_easy_cleanup(curl);
+
+    {
+        const std::lock_guard lock(state_mutex_);
+        if (!context.session_id.empty()) {
+            session_id_ = context.session_id;
+        }
+        if (!context.protocol_version.empty()) {
+            protocol_version_ = context.protocol_version;
+        }
+    }
+
+    if (context.too_large) {
+        throw McpError{McpErrorCode::ResultTooLarge, "http response too large"};
+    }
+    if (context.cancelled && cancel.cancelled()) {
+        throw McpError{McpErrorCode::Cancelled, "request cancelled"};
+    }
+    if (context.timed_out || result == CURLE_OPERATION_TIMEDOUT) {
+        throw McpError{McpErrorCode::CallTimeout, "http request timed out"};
+    }
+    const bool stopped_after_response = context.response_seen && result == CURLE_WRITE_ERROR;
+    if (result != CURLE_OK && !stopped_after_response) {
+        notifyClose(McpDisconnectReason::TransportError);
+        throw McpError{McpErrorCode::TransportClosed,
+                       std::string{"http transport failed: "} + curl_easy_strerror(result)};
+    }
+    if (context.status < 200 || context.status >= 300) {
+        if (context.status == 404) {
+            const std::lock_guard lock(state_mutex_);
+            session_id_.clear();
+        }
+        notifyClose(McpDisconnectReason::TransportError);
+        std::string reason = "http transport returned status " + std::to_string(context.status);
+        if (context.status == 404) {
+            reason += " (session expired)";
+        }
+        throw McpError{McpErrorCode::TransportClosed, std::move(reason)};
+    }
+    if (context.body.empty()) {
+        if (options.expect_response) {
+            throw McpError{McpErrorCode::ProtocolViolation, "http response contained no message"};
+        }
+        return;
+    }
+    const bool dispatched = dispatchBody(context.body, context.content_type);
+    if (!dispatched && options.expect_response) {
+        throw McpError{McpErrorCode::ProtocolViolation, "http response contained no json-rpc message"};
     }
 }
 
