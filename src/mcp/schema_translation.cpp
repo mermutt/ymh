@@ -337,6 +337,28 @@ std::vector<ContentBlock> project_mcp_images(const nlohmann::json& content,
     return images;
 }
 
+std::string project_mcp_resource(const McpResourceReadResult& resource) {
+    std::string output;
+    for (const McpResourceContent& content : resource.contents) {
+        if (!output.empty()) {
+            output.push_back('\n');
+        }
+        if (content.has_text) {
+            output += content.text;
+        } else if (content.blob_bytes > 0) {
+            output += "[binary resource " + content.uri;
+            if (!content.mime_type.empty()) {
+                output += " " + content.mime_type;
+            }
+            output += " " + std::to_string(content.blob_bytes) + " bytes]";
+        }
+    }
+    if (output.empty()) {
+        return "resource returned no content";
+    }
+    return output;
+}
+
 bool mcp_tool_allowed(const McpServerConfig& server, std::string_view remote_name) {
     for (const std::string& pattern : server.denied_tools) {
         if (glob_match(pattern, remote_name)) {

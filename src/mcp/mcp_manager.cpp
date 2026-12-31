@@ -207,7 +207,8 @@ Event McpManager::setStateLocked(ServerSlot& slot, McpServerState state, std::st
     return makeStatusEventLocked(slot, std::move(reason));
 }
 
-Event McpManager::installToolsLocked(ServerSlot& slot, std::vector<McpToolInfo> tools) {
+Event McpManager::installToolsLocked(ServerSlot& slot, std::vector<McpToolInfo> tools,
+                                     std::vector<McpResourceInfo> resources) {
     std::vector<std::unique_ptr<Tool>> built;
     std::vector<std::string>           skipped;
     std::set<std::string>              seen;
@@ -230,6 +231,10 @@ Event McpManager::installToolsLocked(ServerSlot& slot, std::vector<McpToolInfo> 
             skipped.push_back(info.remote_name.value);
             continue;
         }
+        if (!info.description.empty()) {
+            translated->description = mcp_truncate_utf8(
+                info.description, tool_config_.tool_description_max_bytes);
+        }
         if (!seen.insert(translated->name.value).second) {
             skipped.push_back(info.remote_name.value);
             continue;
@@ -238,6 +243,40 @@ Event McpManager::installToolsLocked(ServerSlot& slot, std::vector<McpToolInfo> 
         built.push_back(std::make_unique<McpTool>(slot.client, slot.config,
                                                   std::move(*translated),
                                                   info.remote_name, result_bytes));
+    }
+
+    if (!resources.empty()) {
+        std::string description =
+            "Read a resource exposed by MCP server '" + slot.config.id.value +
+            "'. Use this when a tool description or server instruction names a resource "
+            "URI (for example skill://browse/SKILL.md). Available resources:";
+        for (const McpResourceInfo& resource : resources) {
+            description += "\n- " + resource.uri;
+            if (!resource.name.empty() && resource.name != resource.uri) {
+                description += " (" + resource.name + ")";
+            }
+            if (!resource.description.empty()) {
+                description += ": " + resource.description;
+            }
+        }
+        ToolSchema schema;
+        schema.name.value = "mcp." + slot.config.id.value + ".read_resource";
+        schema.version = ToolVersion{1, 0};
+        schema.description = mcp_truncate_utf8(
+            description, tool_config_.tool_description_max_bytes);
+        schema.input_schema = nlohmann::json{
+            {"type", "object"},
+            {"properties",
+             {{"uri",
+               {{"type", "string"},
+                {"description", "Resource URI from this tool's description."}}}}},
+            {"required", nlohmann::json::array({"uri"})},
+            {"additionalProperties", false},
+        };
+        if (seen.insert(schema.name.value).second) {
+            built.push_back(std::make_unique<McpResourceTool>(
+                slot.client, std::move(schema), result_bytes));
+        }
     }
 
     if (!slot.scope.has_value()) {
@@ -368,11 +407,18 @@ Task<void> McpManager::start(CancellationToken cancel) {
         try {
             client->start(cancel).get();
             std::vector<McpToolInfo> tools = client->listTools(cancel).get();
+            std::vector<McpResourceInfo> resources;
+            try {
+                resources = client->listResources(cancel).get();
+            } catch (const std::exception&) {
+                resources.clear();
+            }
             std::optional<Event> event;
             bool ready = false;
             {
                 const std::lock_guard lock(mutex_);
-                event = installToolsLocked(slots_[index], std::move(tools));
+                event = installToolsLocked(slots_[index], std::move(tools),
+                                           std::move(resources));
                 ready = slots_[index].state == McpServerState::Ready;
             }
             bus_.publish(std::move(*event));
@@ -431,12 +477,19 @@ Task<void> McpManager::refresh(McpServerId id, CancellationToken cancel) {
             client->start(cancel).get();
         }
         std::vector<McpToolInfo> tools = client->listTools(cancel).get();
+        std::vector<McpResourceInfo> resources;
+        try {
+            resources = client->listResources(cancel).get();
+        } catch (const std::exception&) {
+            resources.clear();
+        }
         std::optional<Event> event;
         {
             const std::lock_guard lock(mutex_);
             ServerSlot* slot = findSlotLocked(id);
             if (slot != nullptr && !shutdown_) {
-                event = installToolsLocked(*slot, std::move(tools));
+                event = installToolsLocked(*slot, std::move(tools),
+                                           std::move(resources));
             }
         }
         if (event.has_value()) {

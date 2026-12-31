@@ -35,6 +35,19 @@ std::string rpc_error_text(const nlohmann::json& error) {
     return text.empty() ? "unspecified error" : text;
 }
 
+std::size_t decoded_base64_bytes(std::string_view data) {
+    if (data.empty()) {
+        return 0;
+    }
+    std::size_t padding = 0;
+    if (data.ends_with("==")) {
+        padding = 2;
+    } else if (data.ends_with("=")) {
+        padding = 1;
+    }
+    return (data.size() / 4) * 3 - padding;
+}
+
 } // namespace
 
 bool is_supported_mcp_revision(std::string_view revision) noexcept {
@@ -111,6 +124,23 @@ public:
         }
     }
 
+    Task<std::vector<McpResourceInfo>> listResources(CancellationToken cancel) override {
+        try {
+            return listResourcesImpl(cancel);
+        } catch (const McpError& error) {
+            throw McpError{error.code(), std::string{error.what()} + failure_suffix()};
+        }
+    }
+
+    Task<McpResourceReadResult> readResource(std::string_view uri,
+                                             CancellationToken cancel) override {
+        try {
+            return readResourceImpl(uri, cancel);
+        } catch (const McpError& error) {
+            throw McpError{error.code(), std::string{error.what()} + failure_suffix()};
+        }
+    }
+
     Task<void> startImpl(CancellationToken cancel) {
         if (state_.load() == McpServerState::Ready) {
             return Task<void>{};
@@ -172,6 +202,10 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             protocol_version_ = revision;
             status_.protocol_version = revision;
+            resources_capability_ =
+                result.contains("capabilities") && result["capabilities"].is_object() &&
+                result["capabilities"].contains("resources") &&
+                !result["capabilities"]["resources"].is_null();
             if (result.contains("serverInfo") && result["serverInfo"].is_object()) {
                 const nlohmann::json& info = result["serverInfo"];
                 if (info.contains("name") && info["name"].is_string()) {
@@ -250,6 +284,112 @@ public:
             }
         }
         return Task<std::vector<McpToolInfo>>(std::move(tools));
+    }
+
+    Task<std::vector<McpResourceInfo>> listResourcesImpl(CancellationToken cancel) {
+        const McpServerState current = state_.load();
+        if (current != McpServerState::Ready && current != McpServerState::Degraded) {
+            throw McpError{McpErrorCode::TransportClosed, "resources/list before ready"};
+        }
+        bool supported = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            supported = resources_capability_;
+        }
+        if (!supported) {
+            return Task<std::vector<McpResourceInfo>>(std::vector<McpResourceInfo>{});
+        }
+        std::vector<McpResourceInfo> resources;
+        std::optional<std::string>   cursor;
+        for (std::size_t page = 0; page < mcp_config_.list_max_pages; ++page) {
+            nlohmann::json params = nlohmann::json::object();
+            if (cursor.has_value()) {
+                params["cursor"] = *cursor;
+            }
+            nlohmann::json response =
+                sendRequest("resources/list", std::move(params), mcp_config_.list_timeout,
+                            cancel);
+            if (response.contains("error")) {
+                throw McpError{McpErrorCode::RpcError,
+                               "resources/list error: " + rpc_error_text(response["error"])};
+            }
+            if (!response.contains("result") || !response["result"].is_object()) {
+                throw McpError{McpErrorCode::ProtocolViolation,
+                               "resources/list had no result: " +
+                                   mcp_truncate_utf8(response.dump(), 200)};
+            }
+            const nlohmann::json& result = response["result"];
+            if (result.contains("resources") && result["resources"].is_array()) {
+                for (const nlohmann::json& entry : result["resources"]) {
+                    if (!entry.is_object()) {
+                        continue;
+                    }
+                    McpResourceInfo info;
+                    info.uri = entry.value("uri", std::string{});
+                    if (info.uri.empty()) {
+                        continue;
+                    }
+                    info.name = entry.value("name", std::string{});
+                    info.description = entry.value("description", std::string{});
+                    info.mime_type =
+                        entry.value("mimeType", entry.value("mime_type", std::string{}));
+                    resources.push_back(std::move(info));
+                }
+            }
+            cursor.reset();
+            if (result.contains("nextCursor") && result["nextCursor"].is_string()) {
+                cursor = result["nextCursor"].get<std::string>();
+            }
+            if (!cursor.has_value()) {
+                break;
+            }
+        }
+        return Task<std::vector<McpResourceInfo>>(std::move(resources));
+    }
+
+    Task<McpResourceReadResult> readResourceImpl(std::string_view uri,
+                                                 CancellationToken cancel) {
+        const McpServerState current = state_.load();
+        if (current != McpServerState::Ready && current != McpServerState::Degraded) {
+            throw McpError{McpErrorCode::TransportClosed, "resources/read before ready"};
+        }
+        if (uri.empty()) {
+            throw McpError{McpErrorCode::ConfigInvalid, "resource uri is empty"};
+        }
+        nlohmann::json params = {{"uri", std::string(uri)}};
+        nlohmann::json response =
+            sendRequest("resources/read", std::move(params), mcp_config_.list_timeout, cancel);
+        if (response.contains("error")) {
+            throw McpError{McpErrorCode::RpcError,
+                           "resources/read error: " + rpc_error_text(response["error"])};
+        }
+        if (!response.contains("result") || !response["result"].is_object()) {
+            throw McpError{McpErrorCode::ProtocolViolation,
+                           "resources/read had no result: " +
+                               mcp_truncate_utf8(response.dump(), 200)};
+        }
+        const nlohmann::json& result = response["result"];
+        McpResourceReadResult read;
+        if (result.contains("contents") && result["contents"].is_array()) {
+            for (const nlohmann::json& entry : result["contents"]) {
+                if (!entry.is_object()) {
+                    continue;
+                }
+                McpResourceContent content;
+                content.uri = entry.value("uri", std::string(uri));
+                content.mime_type =
+                    entry.value("mimeType", entry.value("mime_type", std::string{}));
+                if (entry.contains("text") && entry["text"].is_string()) {
+                    content.text = entry["text"].get<std::string>();
+                    content.has_text = true;
+                } else if (entry.contains("blob") && entry["blob"].is_string()) {
+                    content.blob_bytes =
+                        decoded_base64_bytes(entry["blob"].get<std::string>());
+                }
+                read.contents.push_back(std::move(content));
+            }
+        }
+        return Task<McpResourceReadResult>(std::move(read));
     }
 
     Task<McpCallResult> callTool(std::string_view remote_tool,
@@ -534,6 +674,12 @@ private:
                 }
                 return;
             }
+            if (method == "notifications/resources/list_changed") {
+                if (tools_changed_) {
+                    tools_changed_();
+                }
+                return;
+            }
             if (method == "notifications/message") {
                 logger_.debug("mcp: server notification/message (redacted)");
                 return;
@@ -581,6 +727,7 @@ private:
     std::size_t                        inflight_ = 0;
     bool                               stopped_ = false;
     std::string                        protocol_version_;
+    bool                               resources_capability_ = false;
 
     std::function<void(std::string_view, const nlohmann::json&)> notification_;
     std::function<void()>                                        tools_changed_;

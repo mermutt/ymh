@@ -142,6 +142,25 @@ struct McpToolInfo {
     std::optional<std::string> title;
 };
 
+struct McpResourceInfo {
+    std::string uri;
+    std::string name;
+    std::string description;
+    std::string mime_type;
+};
+
+struct McpResourceContent {
+    std::string uri;
+    std::string mime_type;
+    std::string text;
+    bool        has_text{false};
+    std::size_t blob_bytes{0};
+};
+
+struct McpResourceReadResult {
+    std::vector<McpResourceContent> contents;
+};
+
 struct McpCallResult {
     nlohmann::json                content;
     bool                          is_error{false};

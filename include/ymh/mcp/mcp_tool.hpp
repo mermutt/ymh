@@ -36,4 +36,25 @@ private:
     std::size_t                result_max_bytes_{0};
 };
 
+// McpResourceTool: adapts `resources/read` for servers that expose resources
+// (for example browse's `skill://browse/SKILL.md`). One synthetic tool per
+// server, `mcp.<server>.read_resource`, whose description lists the resources
+// discovered at connect time.
+class McpResourceTool final : public Tool {
+public:
+    McpResourceTool(std::shared_ptr<McpClient> client,
+                    ToolSchema                schema,
+                    std::size_t               result_max_bytes);
+
+    [[nodiscard]] ToolSchema schema() const override;
+
+    Task<ToolResult> execute(const ToolContext&,
+                             const ToolArguments&) override;
+
+private:
+    std::shared_ptr<McpClient> client_;
+    ToolSchema                 schema_;
+    std::size_t                result_max_bytes_{0};
+};
+
 } // namespace ymh

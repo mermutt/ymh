@@ -19,13 +19,17 @@
 #include <nlohmann/json.hpp>
 
 #include "ymh/core/logger.hpp"
+#include "ymh/core/event_bus.hpp"
 #include "ymh/cli/wiring.hpp"
 #include "ymh/config/config.hpp"
+#include "ymh/execution/environment.hpp"
+#include "ymh/execution/resource_governor.hpp"
 #include "ymh/llm/llm_runtime.hpp"
 #include "ymh/mcp/mcp_client.hpp"
 #include "ymh/mcp/mcp_manager.hpp"
 #include "ymh/mcp/mcp_oauth.hpp"
 #include "ymh/mcp/mcp_transport.hpp"
+#include "ymh/tools/tool_registry.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -305,6 +309,121 @@ TEST(HttpMcpTransportTest, ValidationRequiresNetworkOptInAndHeaders) {
     server.header_env = {"Authorization=Bearer ${MCP_HTTP_MISSING_HEADER}"};
     EXPECT_NE(ymh::validate_mcp_server(server, mcp, ymh::ToolConfig{}).find("missing environment"),
               std::string::npos);
+}
+
+std::unique_ptr<LocalHttpServer> make_resource_server() {
+    return std::make_unique<LocalHttpServer>([](const HttpRequest& request) {
+        const nlohmann::json message = nlohmann::json::parse(request.body);
+        const std::string method = message.value("method", std::string{});
+        const auto reply = [&message](nlohmann::json result) {
+            HttpResponse response;
+            response.body =
+                nlohmann::json{{"jsonrpc", "2.0"},
+                               {"id", message["id"]},
+                               {"result", std::move(result)}}
+                    .dump();
+            return response;
+        };
+        if (method == "initialize") {
+            nlohmann::json result;
+            result["protocolVersion"] = "2025-06-18";
+            result["capabilities"] = {
+                {"tools", nlohmann::json::object()},
+                {"resources", nlohmann::json::object()},
+            };
+            result["serverInfo"] = {{"name", "remote"}, {"version", "1.0"}};
+            return reply(std::move(result));
+        }
+        if (method == "notifications/initialized") {
+            HttpResponse response;
+            response.status = 202;
+            response.body.clear();
+            return response;
+        }
+        if (method == "tools/list") {
+            const nlohmann::json tool = {
+                {"name", "echo"},
+                {"description", "echo"},
+                {"inputSchema",
+                 {{"type", "object"}, {"properties", nlohmann::json::object()}}},
+            };
+            return reply({{"tools", nlohmann::json::array({tool})}});
+        }
+        if (method == "resources/list") {
+            const nlohmann::json resource = {
+                {"uri", "skill://remote/SKILL.md"},
+                {"name", "remote"},
+                {"description", "How to use the remote server"},
+                {"mimeType", "text/markdown"},
+            };
+            return reply({{"resources", nlohmann::json::array({resource})}});
+        }
+        if (method == "resources/read") {
+            const nlohmann::json content = {
+                {"uri", "skill://remote/SKILL.md"},
+                {"mimeType", "text/markdown"},
+                {"text", "# Remote skill"},
+            };
+            return reply({{"contents", nlohmann::json::array({content})}});
+        }
+        HttpResponse response;
+        response.status = 404;
+        response.body = "{}";
+        return response;
+    });
+}
+
+TEST(HttpMcpTransportTest, ResourcesListedReadAndExposedAsTool) {
+    ymh_test::TempWorkspace temp;
+    auto server = make_resource_server();
+    ymh::McpConfig mcp_config;
+    mcp_config.allow_network_servers = true;
+    ymh::McpServerConfig config;
+    config.id.value = "remote";
+    config.transport = ymh::McpTransportKind::HttpSse;
+    config.url = server->url();
+    ymh::NullLogger logger;
+
+    {
+        auto transport = std::make_unique<ymh::HttpSseMcpTransport>(config, mcp_config,
+                                                                   logger);
+        auto client = ymh::make_mcp_client_with_transport(
+            config, mcp_config, std::move(transport), logger);
+        client->start({}).get();
+        const auto resources = client->listResources({}).get();
+        ASSERT_EQ(resources.size(), 1u);
+        EXPECT_EQ(resources.front().uri, "skill://remote/SKILL.md");
+        EXPECT_EQ(resources.front().name, "remote");
+        EXPECT_EQ(resources.front().mime_type, "text/markdown");
+        const auto read = client->readResource(resources.front().uri, {}).get();
+        ASSERT_EQ(read.contents.size(), 1u);
+        EXPECT_TRUE(read.contents.front().has_text);
+        EXPECT_EQ(read.contents.front().text, "# Remote skill");
+        client->shutdown(100ms).get();
+    }
+
+    ymh::LocalEnvironment env(temp.root);
+    ymh::ResourceGovernor governor;
+    ymh::EventBus          bus;
+    ymh::ToolRegistry      registry;
+    mcp_config.servers.push_back(config);
+    ymh::McpManager manager(mcp_config, ymh::ToolConfig{}, env, governor, registry, bus,
+                            logger);
+    manager.start({}).get();
+    const auto statuses = manager.statuses();
+    ASSERT_EQ(statuses.size(), 1u);
+    EXPECT_EQ(statuses.front().state, ymh::McpServerState::Ready);
+    EXPECT_EQ(statuses.front().tool_count, 2u);
+    EXPECT_TRUE(registry.contains(ymh::ToolName{"mcp.remote.read_resource"}));
+    auto* tool = registry.find(ymh::ToolName{"mcp.remote.read_resource"});
+    ASSERT_NE(tool, nullptr);
+    const auto schema = tool->schema();
+    EXPECT_NE(schema.description.find("skill://remote/SKILL.md"), std::string::npos);
+    EXPECT_NE(schema.description.find("How to use the remote server"), std::string::npos);
+    auto* echo = registry.find(ymh::ToolName{"mcp.remote.echo"});
+    ASSERT_NE(echo, nullptr);
+    EXPECT_EQ(echo->schema().description, "echo");
+    manager.shutdown(100ms).get();
 }
 
 std::string test_base64(std::string_view input, bool url_safe, bool padded) {

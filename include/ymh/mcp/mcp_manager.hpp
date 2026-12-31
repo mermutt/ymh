@@ -96,7 +96,8 @@ private:
     ServerSlot* findSlotLocked(const McpServerId& id);
     Event       makeStatusEventLocked(const ServerSlot& slot, std::string reason);
     Event       setStateLocked(ServerSlot& slot, McpServerState state, std::string reason);
-    Event       installToolsLocked(ServerSlot& slot, std::vector<McpToolInfo> tools);
+    Event       installToolsLocked(ServerSlot& slot, std::vector<McpToolInfo> tools,
+                                   std::vector<McpResourceInfo> resources);
     void        finishRefresh(const McpServerId& id);
     void        retryLoop();
 

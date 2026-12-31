@@ -87,4 +87,25 @@ TEST(McpBrowserCompat, ImageBlocksAreProjectedToConversationImages) {
     EXPECT_EQ(all[1].data, "dG9vLWxhcmdlLWRhdGE=");
 }
 
+TEST(McpBrowserCompat, ResourceContentsAreProjectedToText) {
+    ymh::McpResourceReadResult resource;
+    ymh::McpResourceContent text;
+    text.uri = "skill://browse/SKILL.md";
+    text.mime_type = "text/markdown";
+    text.text = "# Browse skill";
+    text.has_text = true;
+    resource.contents.push_back(text);
+
+    ymh::McpResourceContent binary;
+    binary.uri = "skill://browse/logo.png";
+    binary.mime_type = "image/png";
+    binary.blob_bytes = 42;
+    resource.contents.push_back(binary);
+
+    EXPECT_EQ(ymh::project_mcp_resource(resource),
+              "# Browse skill\n[binary resource skill://browse/logo.png image/png 42 bytes]");
+    EXPECT_EQ(ymh::project_mcp_resource(ymh::McpResourceReadResult{}),
+              "resource returned no content");
+}
+
 } // namespace

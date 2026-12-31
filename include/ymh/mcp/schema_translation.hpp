@@ -45,6 +45,9 @@ namespace ymh {
     const nlohmann::json& content,
     std::size_t max_encoded_bytes);
 
+// Project a `resources/read` result into model-facing text.
+[[nodiscard]] std::string project_mcp_resource(const McpResourceReadResult& resource);
+
 // `allowed_tools`/`denied_tools` filtering against the RAW remote name (§4.1).
 // Deny wins over allow; an empty allow list admits everything.
 [[nodiscard]] bool mcp_tool_allowed(const McpServerConfig& server,

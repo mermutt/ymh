@@ -42,6 +42,11 @@ public:
 
     virtual Task<std::vector<McpToolInfo>> listTools(CancellationToken) = 0;
 
+    virtual Task<std::vector<McpResourceInfo>> listResources(CancellationToken) = 0;
+
+    virtual Task<McpResourceReadResult> readResource(std::string_view uri,
+                                                     CancellationToken) = 0;
+
     virtual Task<McpCallResult> callTool(std::string_view remote_tool,
                                          const nlohmann::json& arguments,
                                          const McpCallOptions&,
